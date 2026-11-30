@@ -209,6 +209,9 @@
         let reportSTOData = []; 
         let logSTOScannerData = []; // NEW: Log Stock Opname (STO by Scanner)
         let logSTOScannerHeaders = []; // NEW: header asli (posisi kolom) untuk fallback
+        let stoActiveSession = null; // NEW: sesi STO manual yang sedang AKTIF (data sistem terkunci)
+        let stoSourceData = [];      // NEW: snapshot terkunci milik sesi aktif (dipakai menu STO Palet)
+        let stoCmpSnapshotAll = null; // NEW: cache snapshot untuk laporan compare
         let criticalStockAlerts = []; 
         
         let isMasterDataFetched = false;
@@ -492,6 +495,9 @@
         
         const STO_REPORT_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=${STO_SHEET_NAME}&range=A:Z`; 
         const LOG_STO_SCANNER_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=${LOG_STO_SCANNER_SHEET_NAME}&range=A:Z&headers=1`; // NEW - headers=1 wajib karena semua kolom di sheet ini bertipe teks (GViz sering gagal auto-deteksi header kalau semua kolom seragam tipe teks)
+        const SESI_STO_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=Sesi STO&range=A:Z&headers=1`; // NEW
+        const SNAPSHOT_STO_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=Snapshot STO&range=A:Z&headers=1`; // NEW
+        const DETAIL_STO_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=Detail STO Manual&range=A:Z&headers=1`; // NEW
         
         const USERCONTROL_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=${USERCONTROL_SHEET_NAME}&range=A:C`;
         const AMBANG_BATAS_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=${AMBANG_BATAS_SHEET_NAME}&range=A:C`;
@@ -1416,6 +1422,169 @@
             }
         }
 
+        // ==========================================
+        // --- STO MANUAL: SESI & SNAPSHOT (DATA SISTEM TERKUNCI) ---
+        // Sheet: "Sesi STO", "Snapshot STO", "Detail STO Manual" (dibuat otomatis oleh Apps Script)
+        // ==========================================
+        function stoEsc(v) {
+            return String(v === undefined || v === null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+
+        // Ambil nilai kolom: pakai label header, fallback ke posisi kolom tetap
+        function stoField(row, headers, label, pos) {
+            if (row[label] !== undefined && row[label] !== '') return row[label];
+            const k = headers[pos];
+            return (k !== undefined && row[k] !== undefined) ? row[k] : '';
+        }
+
+        async function fetchSTOSessions() {
+            const parsed = await fetchSheetData(SESI_STO_URL + '&_=' + Date.now());
+            const h = parsed.headers;
+            return parsed.data.map(r => ({
+                id: String(stoField(r, h, 'ID SESI', 0)).trim(),
+                tanggal: String(stoField(r, h, 'TANGGAL STO', 1)).trim(),
+                user: String(stoField(r, h, 'DIBUAT OLEH', 2)).trim(),
+                mulai: String(stoField(r, h, 'WAKTU MULAI', 3)).trim(),
+                status: String(stoField(r, h, 'STATUS', 4)).trim().toUpperCase(),
+                total: stoField(r, h, 'TOTAL PALET', 5)
+            })).filter(s => s.id.startsWith('STO-')).reverse(); // terbaru di atas
+        }
+
+        async function fetchSTOSnapshotAll() {
+            const parsed = await fetchSheetData(SNAPSHOT_STO_URL + '&_=' + Date.now());
+            const h = parsed.headers;
+            return parsed.data.map(r => ({
+                sesi: String(stoField(r, h, 'ID SESI', 0)).trim(),
+                id: String(stoField(r, h, 'ID PALET', 1)).trim(),
+                nama: String(stoField(r, h, 'NAMA PALET', 2)).trim(),
+                size: String(stoField(r, h, 'SIZE', 3)).trim(),
+                status: String(stoField(r, h, 'STATUS', 4)).trim(),
+                lokasi: String(stoField(r, h, 'LOKASI', 5)).trim()
+            })).filter(r => r.sesi.startsWith('STO-') && r.id);
+        }
+
+        async function fetchSTODetailAll() {
+            const parsed = await fetchSheetData(DETAIL_STO_URL + '&_=' + Date.now());
+            const h = parsed.headers;
+            return parsed.data.map(r => ({
+                sesi: String(stoField(r, h, 'ID SESI', 0)).trim(),
+                tanggal: String(stoField(r, h, 'TANGGAL STO', 1)).trim(),
+                lokasiSTO: String(stoField(r, h, 'LOKASI STO', 2)).trim(),
+                nama: String(stoField(r, h, 'NAMA PALET', 3)).trim(),
+                size: String(stoField(r, h, 'SIZE', 4)).trim(),
+                id: String(stoField(r, h, 'ID PALET', 5)).trim(),
+                statusSistem: String(stoField(r, h, 'STATUS SISTEM', 6)).trim(),
+                lokasiSistem: String(stoField(r, h, 'LOKASI SISTEM', 7)).trim(),
+                hasil: String(stoField(r, h, 'HASIL', 8)).trim(),
+                checker: String(stoField(r, h, 'CHECKER', 9)).trim()
+            })).filter(r => r.sesi.startsWith('STO-') && r.id);
+        }
+
+        function renderSTOSessionBanner(state, errorMsg) {
+            const el = document.getElementById('sto-session-banner');
+            if (!el) return;
+            if (state === 'loading') {
+                el.className = 'p-4 rounded-lg mb-4 border border-zinc-600 bg-zinc-700/40 text-sm text-gray-300';
+                el.innerHTML = 'Memuat sesi STO...';
+                return;
+            }
+            const btn = (label, cls) => `<button type="button" id="sto-start-btn" onclick="startSTOSession()" class="${cls} text-white px-4 py-2 rounded-lg text-sm font-bold whitespace-nowrap">${label}</button>`;
+            if (stoActiveSession) {
+                const s = stoActiveSession;
+                el.className = 'p-4 rounded-lg mb-4 border border-green-600 bg-green-900/20 flex flex-col md:flex-row md:items-center md:justify-between gap-3';
+                el.innerHTML = `
+                    <div class="text-sm">
+                        <div class="font-bold text-green-400">🔒 Sesi STO Aktif: ${stoEsc(s.id)}</div>
+                        <div class="text-gray-400 text-xs mt-1">Tanggal ${stoEsc(s.tanggal)} • ${stoEsc(s.total)} palet terkunci • dimulai oleh ${stoEsc(s.user)}. Daftar palet di bawah diambil dari data terkunci ini.</div>
+                    </div>
+                    ${btn('Mulai Sesi Baru', 'bg-zinc-600 hover:bg-zinc-500')}`;
+            } else {
+                el.className = 'p-4 rounded-lg mb-4 border border-amber-600 bg-amber-900/20 flex flex-col md:flex-row md:items-center md:justify-between gap-3';
+                el.innerHTML = `
+                    <div class="text-sm">
+                        <div class="font-bold text-amber-400">Belum ada sesi STO aktif</div>
+                        <div class="text-gray-400 text-xs mt-1">${errorMsg ? stoEsc(errorMsg) : 'Klik "Mulai STO Palet" pada hari STO untuk mengunci data sistem sebagai pembanding.'}</div>
+                    </div>
+                    ${btn('Mulai STO Palet', 'bg-green-600 hover:bg-green-700')}`;
+            }
+        }
+
+        // Muat sesi aktif + snapshot terkunci miliknya
+        async function loadSTOSession() {
+            renderSTOSessionBanner('loading');
+            stoActiveSession = null;
+            stoSourceData = [];
+            let errorMsg = '';
+            try {
+                const sessions = await fetchSTOSessions();
+                stoActiveSession = sessions.find(s => s.status === 'AKTIF') || null;
+                if (stoActiveSession) {
+                    const all = await fetchSTOSnapshotAll();
+                    stoSourceData = all.filter(r => r.sesi === stoActiveSession.id).map(r => ({
+                        'ID PALET': r.id, 'NAMA PALET': r.nama, 'SIZE': r.size, 'STATUS': r.status, 'LOKASI': r.lokasi
+                    }));
+                }
+            } catch (e) {
+                console.error('Gagal memuat sesi STO:', e);
+                errorMsg = 'Sesi STO belum ada atau gagal dimuat. Jika baru pertama kali, klik "Mulai STO Palet".';
+            }
+            renderSTOSessionBanner('done', errorMsg);
+        }
+
+        async function startSTOSession() {
+            const ok = confirm('Mulai STO Palet?\n\nSeluruh data MASTER PALET saat ini akan DIKUNCI sebagai data pembanding. Sesi STO aktif sebelumnya (jika ada) akan ditutup.');
+            if (!ok) return;
+
+            const btn = document.getElementById('sto-start-btn');
+            const msgBox = document.getElementById('sto-message-box');
+            if (btn) { btn.disabled = true; btn.textContent = 'Mengunci data...'; }
+
+            const now = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            const tanggal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+            const sesiId = `STO-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+
+            try {
+                await fetch(MOCK_API_DEPLOY_URL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ startSTO: { sesiId, tanggal, username: currentUser ? currentUser.username : 'Guest' } })
+                });
+
+                // Respon no-cors tidak bisa dibaca, jadi cek sheet "Sesi STO" sampai sesi baru muncul
+                let appeared = false;
+                for (let i = 0; i < 10 && !appeared; i++) {
+                    await new Promise(r => setTimeout(r, 2000));
+                    try {
+                        const sessions = await fetchSTOSessions();
+                        appeared = sessions.some(s => s.id === sesiId && s.status === 'AKTIF');
+                    } catch (e) { /* sheet mungkin belum terbentuk, coba lagi */ }
+                }
+
+                if (appeared) {
+                    await fetchMasterDataForSTO();
+                    if (msgBox) {
+                        msgBox.textContent = `✅ Sesi ${sesiId} dimulai. Data sistem sudah dikunci.`;
+                        msgBox.classList.remove('hidden', 'bg-red-800'); msgBox.classList.add('bg-green-800', 'text-white');
+                    }
+                } else {
+                    if (msgBox) {
+                        msgBox.textContent = '⚠️ Sesi belum terbaca di sheet. Cek Apps Script sudah di-deploy ulang, lalu muat ulang halaman ini.';
+                        msgBox.classList.remove('hidden', 'bg-green-800'); msgBox.classList.add('bg-red-800', 'text-white');
+                    }
+                    renderSTOSessionBanner('done');
+                }
+            } catch (error) {
+                console.error(error);
+                if (msgBox) {
+                    msgBox.textContent = '❌ Gagal memulai sesi STO.';
+                    msgBox.classList.remove('hidden', 'bg-green-800'); msgBox.classList.add('bg-red-800', 'text-white');
+                }
+                renderSTOSessionBanner('done');
+            }
+        }
+
         // --- 10. STO PALET (STOCK TAKING OPNAME) ---
         const STO_PALET_TITLE = 'STO Palet';
 
@@ -1435,6 +1604,8 @@
                                 <div class="h-1 w-full bg-green-500 mt-1 rounded-full"></div>
                             </div>
                         </div>
+
+                        <div id="sto-session-banner" class="p-4 rounded-lg mb-4 border border-zinc-600 bg-zinc-700/40 text-sm text-gray-300">Memuat sesi STO...</div>
 
                         <div id="sto-message-box" class="hidden p-3 rounded-lg text-sm mb-4 font-medium" role="alert"></div>
                         
@@ -1462,6 +1633,12 @@
                                 <div id="sto-id-card-container" class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3 max-h-96 overflow-y-auto p-1 custom-scrollbar">
                                     <p class="text-gray-500 col-span-full italic py-4 text-center">Silakan pilih Lokasi, Nama, dan Size Palet terlebih dahulu.</p>
                                 </div>
+                            </div>
+
+                            <div class="mt-6">
+                                <label for="stoExtraIds" class="block text-sm font-semibold text-gray-300 mb-1">Palet Ditemukan di Luar Daftar (opsional)</label>
+                                <textarea name="stoExtraIds" id="stoExtraIds" rows="2" placeholder="Ketik atau scan ID Palet, pisahkan dengan koma, spasi, atau enter" class="w-full bg-zinc-900 border border-zinc-600 rounded px-3 py-2 text-sm font-mono text-white"></textarea>
+                                <p class="text-xs text-gray-500 mt-1">Untuk palet yang ada secara fisik di lokasi ini tetapi tidak muncul di daftar di atas. Sistem otomatis menandainya sebagai Beda Lokasi atau Tidak Terdaftar.</p>
                             </div>
 
                             <div class="mt-6 p-6 bg-zinc-900/80 rounded-xl border border-green-500 flex justify-between items-center shadow-lg">
@@ -1505,11 +1682,17 @@
                 lokasiEl.innerHTML = '<option value="" disabled selected>Memuat Lokasi...</option>';
                 lokasiEl.disabled = true;
 
-                if (!isMasterDataFetched) await fetchMasterData();
-                const data = masterPalletData;
+                // Sumber data = snapshot terkunci milik sesi STO aktif (bukan master live)
+                await loadSTOSession();
+                const data = stoSourceData;
 
+                if (!stoActiveSession) {
+                    lokasiEl.innerHTML = '<option value="" disabled selected>Mulai STO Palet terlebih dahulu</option>';
+                    if(statusMessageEl) statusMessageEl.textContent = "Belum ada sesi STO aktif.";
+                    return;
+                }
                 if (data.length === 0) {
-                    if(statusMessageEl) statusMessageEl.textContent = "Master Data kosong.";
+                    if(statusMessageEl) statusMessageEl.textContent = "Snapshot sesi kosong.";
                     lokasiEl.innerHTML = '<option value="" disabled>Data kosong</option>';
                     return;
                 }
@@ -1540,7 +1723,7 @@
             const selectedLokasi = lokasiEl.value;
             if (!selectedLokasi) return;
 
-            const filteredByLoc = masterPalletData.filter(item => String(item['LOKASI']).trim() === selectedLokasi);
+            const filteredByLoc = stoSourceData.filter(item => String(item['LOKASI']).trim() === selectedLokasi);
             const uniqueNames = [...new Set(filteredByLoc.map(item => String(item['NAMA PALET']).trim()).filter(n => n))].sort();
 
             namaEl.innerHTML = createOptionHtml(uniqueNames.map(n => ({ value: n, label: n })), 'Pilih Nama Palet');
@@ -1562,7 +1745,7 @@
             const selectedNama = namaEl.value;
             if (!selectedLokasi || !selectedNama) return;
 
-            const filteredData = masterPalletData.filter(item => 
+            const filteredData = stoSourceData.filter(item => 
                 String(item['LOKASI']).trim() === selectedLokasi && 
                 String(item['NAMA PALET']).trim() === selectedNama
             );
@@ -1585,7 +1768,7 @@
 
             if (!loc || !nama || !size) return;
 
-            currentSTOList = masterPalletData.filter(item => 
+            currentSTOList = stoSourceData.filter(item => 
                 String(item['LOKASI']).trim() === loc && 
                 String(item['NAMA PALET']).trim() === nama &&
                 String(item['SIZE']).trim() === size
@@ -1679,6 +1862,12 @@
             const msgBox = document.getElementById('sto-message-box');
             const formData = new FormData(event.target);
 
+            if (!stoActiveSession) {
+                msgBox.textContent = "Belum ada sesi STO aktif. Klik 'Mulai STO Palet' terlebih dahulu.";
+                msgBox.classList.remove('hidden', 'bg-green-800'); msgBox.classList.add('bg-red-800', 'text-white');
+                return;
+            }
+
             if (currentSTOList.length === 0) {
                 msgBox.textContent = "Tidak ada data palet untuk diproses.";
                 msgBox.classList.remove('hidden', 'bg-green-800'); msgBox.classList.add('bg-red-800', 'text-white');
@@ -1727,11 +1916,50 @@
                 'Tahun STO': yearSTO
             };
 
+            // --- COMPARE ke snapshot terkunci: tentukan hasil tiap ID Palet ---
+            const sesiId = stoActiveSession.id;
+            const normId = v => String(v === undefined || v === null ? '' : v).trim().toUpperCase();
+            const foundSet = new Set(selectedPalletIds.map(normId));
+            const listIds = new Set(currentSTOList.map(i => normId(i['ID PALET'])));
+
+            const detailRows = currentSTOList.map(item => ({
+                sesiId, tanggal: tgl, lokasiSTO: lokasi,
+                nama: item['NAMA PALET'], size: item['SIZE'], idPalet: item['ID PALET'],
+                statusSistem: item['STATUS'], lokasiSistem: item['LOKASI'],
+                hasil: foundSet.has(normId(item['ID PALET'])) ? 'Ditemukan' : 'Tidak Ditemukan',
+                checker
+            }));
+
+            // Palet yang ditemukan fisik tapi tidak ada di daftar lokasi ini
+            const extraRaw = String(formData.get('stoExtraIds') || '');
+            const extraIds = [...new Set(extraRaw.split(/[\s,;]+/).map(normId).filter(Boolean))].filter(id => !listIds.has(id));
+            let extraBedaLokasi = 0, extraTidakTerdaftar = 0;
+            extraIds.forEach(id => {
+                const snap = stoSourceData.find(r => normId(r['ID PALET']) === id);
+                if (snap) {
+                    const sameLoc = String(snap['LOKASI']).trim() === String(lokasi).trim();
+                    if (!sameLoc) extraBedaLokasi++;
+                    detailRows.push({
+                        sesiId, tanggal: tgl, lokasiSTO: lokasi,
+                        nama: snap['NAMA PALET'], size: snap['SIZE'], idPalet: snap['ID PALET'],
+                        statusSistem: snap['STATUS'], lokasiSistem: snap['LOKASI'],
+                        hasil: sameLoc ? 'Ditemukan' : 'Ditemukan Beda Lokasi', checker
+                    });
+                } else {
+                    extraTidakTerdaftar++;
+                    detailRows.push({
+                        sesiId, tanggal: tgl, lokasiSTO: lokasi,
+                        nama: '', size: '', idPalet: id, statusSistem: '', lokasiSistem: '',
+                        hasil: 'Tidak Terdaftar', checker
+                    });
+                }
+            });
+
             const payload = {
-                sheetName: STO_SHEET_NAME, 
-                transactions: [stoData],
-                submittedBy: currentUser ? currentUser.username : 'Guest',
-                timestamp: now.toLocaleString('id-ID')
+                saveSTOManual: {
+                    summaryRow: stoData,
+                    detailRows: detailRows
+                }
             };
 
             try {
@@ -1744,7 +1972,7 @@
 
                 await new Promise(resolve => setTimeout(resolve, 1500));
 
-                msgBox.textContent = `✅ STO Berhasil disimpan! Ditemukan: ${countFound}/${totalSystem}.`;
+                msgBox.textContent = `✅ STO Berhasil disimpan! Ditemukan: ${countFound}/${totalSystem}.` + (extraIds.length ? ` Di luar daftar: ${extraBedaLokasi} beda lokasi, ${extraTidakTerdaftar} tidak terdaftar.` : '');
                 msgBox.classList.remove('hidden', 'bg-red-800');
                 msgBox.classList.add('bg-green-800', 'text-white');
                 
@@ -1892,7 +2120,87 @@
 
                     <div class="bg-zinc-800 p-6 rounded-xl shadow-lg mt-8">
                         <div class="flex justify-between items-center mb-4 border-b border-zinc-700 pb-2">
-                            <h2 class="text-xl font-bold text-green-400">3. Laporan Hasil STO by Scanner</h2>
+                            <h2 class="text-xl font-bold text-green-400">3. Compare STO Manual vs Data Terkunci</h2>
+                            <div class="flex gap-2">
+                                <button onclick="exportSTOCompare('pdf')" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded text-sm flex items-center">
+                                    PDF
+                                </button>
+                                <button onclick="exportSTOCompare('excel')" class="bg-green-700 hover:bg-green-800 text-white px-3 py-1.5 rounded text-sm flex items-center">
+                                    Excel
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6 bg-zinc-700/50 p-4 rounded-lg">
+                            <div>
+                                <label class="block text-xs text-gray-400 mb-1">Sesi STO</label>
+                                <select id="stoCmpSession" class="w-full bg-zinc-900 border border-zinc-600 rounded px-2 py-1 text-sm">
+                                    <option value="">Memuat sesi...</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs text-gray-400 mb-1">Tampilkan Detail ID Palet</label>
+                                <select id="stoCmpFilter" class="w-full bg-zinc-900 border border-zinc-600 rounded px-2 py-1 text-sm">
+                                    <option value="MISSING">MISSING (ada di sistem, tidak ditemukan)</option>
+                                    <option value="Beda Lokasi">Beda Lokasi (dimaklumi)</option>
+                                    <option value="Belum di-STO">Belum di-STO</option>
+                                    <option value="Tidak Terdaftar">Tidak Terdaftar (ada fisik, tidak ada di sistem)</option>
+                                    <option value="Sesuai">Sesuai</option>
+                                    <option value="ALL">Semua</option>
+                                </select>
+                            </div>
+                            <div class="flex items-end">
+                                <button onclick="filterAndRenderSTOCompare()" class="w-full bg-green-600 hover:bg-green-500 text-white py-1.5 rounded text-sm font-bold">Tampilkan Data</button>
+                            </div>
+                        </div>
+
+                        <div id="sto-cmp-cards" class="grid grid-cols-2 md:grid-cols-6 gap-3 mb-6"></div>
+
+                        <div class="overflow-x-auto mb-6">
+                            <table id="sto-cmp-summary-table" class="min-w-full text-sm text-left text-gray-300">
+                                <thead class="bg-zinc-900 text-xs uppercase text-gray-400">
+                                    <tr>
+                                        <th class="px-4 py-3">Nama Palet</th>
+                                        <th class="px-4 py-3">Size</th>
+                                        <th class="px-4 py-3 text-center">Total Terkunci</th>
+                                        <th class="px-4 py-3 text-center text-green-400">Sesuai</th>
+                                        <th class="px-4 py-3 text-center text-orange-400">Beda Lokasi</th>
+                                        <th class="px-4 py-3 text-center text-red-400">MISSING</th>
+                                        <th class="px-4 py-3 text-center text-gray-400">Belum di-STO</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="sto-cmp-summary-body" class="divide-y divide-zinc-700">
+                                    <tr><td colspan="7" class="text-center py-4">Pilih sesi dan klik Tampilkan Data.</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <h3 id="sto-cmp-detail-title" class="text-sm font-bold text-gray-300 mb-2">Detail ID Palet</h3>
+                        <div class="overflow-x-auto">
+                            <table id="sto-cmp-detail-table" class="min-w-full text-sm text-left text-gray-300">
+                                <thead class="bg-zinc-900 text-xs uppercase text-gray-400">
+                                    <tr>
+                                        <th class="px-4 py-3">ID Palet</th>
+                                        <th class="px-4 py-3">Nama Palet</th>
+                                        <th class="px-4 py-3">Size</th>
+                                        <th class="px-4 py-3">Lokasi Sistem</th>
+                                        <th class="px-4 py-3">Status Sistem</th>
+                                        <th class="px-4 py-3">Hasil</th>
+                                        <th class="px-4 py-3">Ditemukan Di</th>
+                                        <th class="px-4 py-3">Checker</th>
+                                        <th class="px-4 py-3">Tgl STO</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="sto-cmp-detail-body" class="divide-y divide-zinc-700">
+                                    <tr><td colspan="9" class="text-center py-4">Pilih sesi dan klik Tampilkan Data.</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="bg-zinc-800 p-6 rounded-xl shadow-lg mt-8">
+                        <div class="flex justify-between items-center mb-4 border-b border-zinc-700 pb-2">
+                            <h2 class="text-xl font-bold text-green-400">4. Laporan Hasil STO by Scanner</h2>
                             <div class="flex gap-2">
                                 <button onclick="exportScannerReport('pdf')" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded text-sm flex items-center">
                                     PDF
@@ -1964,6 +2272,7 @@
             populateFormSTOFilter(); 
             
             await fetchReportSTOData();
+            await initSTOCompare();
             await fetchLogSTOScannerData();
         }
 
@@ -2211,6 +2520,190 @@
             }
         }
         
+        // ==========================================
+        // --- 11A. COMPARE STO MANUAL vs DATA TERKUNCI (SNAPSHOT) ---
+        // Hasil per ID: Sesuai | Beda Lokasi (dimaklumi) | MISSING | Belum di-STO
+        // Plus daftar "Tidak Terdaftar" (ada fisik, tidak ada di snapshot)
+        // ==========================================
+        let stoCmpDetailRows = []; // baris detail yang sedang tampil (untuk export)
+
+        async function initSTOCompare() {
+            const sel = document.getElementById('stoCmpSession');
+            if (!sel) return;
+            stoCmpSnapshotAll = null;
+            try {
+                const sessions = await fetchSTOSessions();
+                if (!sessions.length) {
+                    sel.innerHTML = '<option value="">Belum ada sesi STO</option>';
+                    return;
+                }
+                sel.innerHTML = sessions.map(x => `<option value="${stoEsc(x.id)}">${stoEsc(x.id)} (${stoEsc(x.tanggal)}) - ${stoEsc(x.status)}</option>`).join('');
+            } catch (e) {
+                console.error('Gagal memuat sesi STO:', e);
+                sel.innerHTML = '<option value="">Belum ada sesi STO</option>';
+            }
+        }
+
+        function buildSTOCompare(sesiId, snapshotAll, detailAll) {
+            const norm = v => String(v || '').trim().toUpperCase();
+            const snap = snapshotAll.filter(r => r.sesi === sesiId);
+            const det = detailAll.filter(r => r.sesi === sesiId);
+
+            // Satu ID bisa muncul di beberapa baris detail. Prioritas: Ditemukan > Beda Lokasi > Tidak Ditemukan
+            const rank = { 'Ditemukan': 3, 'Ditemukan Beda Lokasi': 2, 'Tidak Ditemukan': 1 };
+            const best = {}, unreg = {};
+            det.forEach(d => {
+                const id = norm(d.id);
+                if (d.hasil === 'Tidak Terdaftar') { unreg[id] = d; return; }
+                const r = rank[d.hasil] || 0;
+                if (!best[id] || r >= best[id].rank) best[id] = { rank: r, row: d };
+            });
+
+            const items = snap.map(sn => {
+                const b = best[norm(sn.id)];
+                let hasil = 'Belum di-STO', ditemukanDi = '-', checker = '-', tanggal = '-';
+                if (b) {
+                    checker = b.row.checker || '-';
+                    tanggal = b.row.tanggal || '-';
+                    if (b.rank === 3) { hasil = 'Sesuai'; ditemukanDi = b.row.lokasiSTO || sn.lokasi; }
+                    else if (b.rank === 2) { hasil = 'Beda Lokasi'; ditemukanDi = b.row.lokasiSTO || '-'; }
+                    else { hasil = 'MISSING'; }
+                }
+                return { id: sn.id, nama: sn.nama, size: sn.size, lokasiSistem: sn.lokasi, statusSistem: sn.status, hasil, ditemukanDi, checker, tanggal };
+            });
+
+            Object.keys(unreg).forEach(id => {
+                const d = unreg[id];
+                items.push({ id: d.id, nama: '-', size: '-', lokasiSistem: '-', statusSistem: '-', hasil: 'Tidak Terdaftar', ditemukanDi: d.lokasiSTO || '-', checker: d.checker || '-', tanggal: d.tanggal || '-' });
+            });
+
+            return items;
+        }
+
+        async function filterAndRenderSTOCompare() {
+            const sesiId = document.getElementById('stoCmpSession').value;
+            const filter = document.getElementById('stoCmpFilter').value;
+            const cards = document.getElementById('sto-cmp-cards');
+            const sumBody = document.getElementById('sto-cmp-summary-body');
+            const detBody = document.getElementById('sto-cmp-detail-body');
+            const detTitle = document.getElementById('sto-cmp-detail-title');
+
+            if (!sesiId) {
+                sumBody.innerHTML = '<tr><td colspan="7" class="text-center py-4">Belum ada sesi STO.</td></tr>';
+                return;
+            }
+
+            sumBody.innerHTML = '<tr><td colspan="7" class="text-center py-4">Memuat data...</td></tr>';
+            detBody.innerHTML = '<tr><td colspan="9" class="text-center py-4">Memuat data...</td></tr>';
+
+            let items;
+            try {
+                if (!stoCmpSnapshotAll) stoCmpSnapshotAll = await fetchSTOSnapshotAll();
+                let detailAll = [];
+                try { detailAll = await fetchSTODetailAll(); } catch (e) { console.warn('Detail STO belum ada:', e); }
+                items = buildSTOCompare(sesiId, stoCmpSnapshotAll, detailAll);
+            } catch (e) {
+                console.error(e);
+                sumBody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-red-400">Gagal memuat data compare.</td></tr>';
+                detBody.innerHTML = '<tr><td colspan="9" class="text-center py-4 text-red-400">Gagal memuat data compare.</td></tr>';
+                return;
+            }
+
+            const count = h => items.filter(i => i.hasil === h).length;
+            const total = items.filter(i => i.hasil !== 'Tidak Terdaftar').length;
+            const cardDefs = [
+                ['Total Terkunci', total, 'text-white'],
+                ['Sesuai', count('Sesuai'), 'text-green-400'],
+                ['Beda Lokasi', count('Beda Lokasi'), 'text-orange-400'],
+                ['MISSING', count('MISSING'), 'text-red-400'],
+                ['Belum di-STO', count('Belum di-STO'), 'text-gray-400'],
+                ['Tidak Terdaftar', count('Tidak Terdaftar'), 'text-pink-400']
+            ];
+            cards.innerHTML = cardDefs.map(c => `
+                <div class="bg-zinc-900 rounded-lg p-3 text-center border border-zinc-700">
+                    <div class="text-xs uppercase text-gray-400">${c[0]}</div>
+                    <div class="text-2xl font-extrabold ${c[2]}">${c[1]}</div>
+                </div>`).join('');
+
+            // Ringkasan per Nama Palet + Size
+            const groups = {};
+            items.filter(i => i.hasil !== 'Tidak Terdaftar').forEach(i => {
+                const key = i.nama + '||' + i.size;
+                if (!groups[key]) groups[key] = { nama: i.nama, size: i.size, total: 0, sesuai: 0, beda: 0, missing: 0, belum: 0 };
+                const g = groups[key];
+                g.total++;
+                if (i.hasil === 'Sesuai') g.sesuai++;
+                else if (i.hasil === 'Beda Lokasi') g.beda++;
+                else if (i.hasil === 'MISSING') g.missing++;
+                else g.belum++;
+            });
+            const gList = Object.values(groups).sort((a, b) => a.nama.localeCompare(b.nama) || String(a.size).localeCompare(String(b.size)));
+            sumBody.innerHTML = gList.length ? gList.map(g => `
+                <tr class="bg-zinc-800 hover:bg-zinc-700 border-b border-zinc-700">
+                    <td class="px-4 py-2 font-medium text-green-400">${stoEsc(g.nama || '-')}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(g.size || '-')}</td>
+                    <td class="px-4 py-2 text-center font-bold">${g.total}</td>
+                    <td class="px-4 py-2 text-center font-bold text-green-400">${g.sesuai}</td>
+                    <td class="px-4 py-2 text-center font-bold text-orange-400">${g.beda}</td>
+                    <td class="px-4 py-2 text-center font-bold text-red-400">${g.missing}</td>
+                    <td class="px-4 py-2 text-center font-bold text-gray-400">${g.belum}</td>
+                </tr>`).join('') : '<tr><td colspan="7" class="text-center py-4">Tidak ada data snapshot untuk sesi ini.</td></tr>';
+
+            // Detail per ID sesuai filter
+            const shown = items.filter(i => filter === 'ALL' ? true : i.hasil === filter)
+                .sort((a, b) => a.nama.localeCompare(b.nama) || String(a.size).localeCompare(String(b.size)) || a.id.localeCompare(b.id));
+            stoCmpDetailRows = shown;
+            detTitle.textContent = `Detail ID Palet - ${filter === 'ALL' ? 'Semua' : filter} (${shown.length})`;
+
+            const colorOf = h => ({ 'Sesuai': 'text-green-400', 'Beda Lokasi': 'text-orange-400', 'MISSING': 'text-red-400', 'Belum di-STO': 'text-gray-400', 'Tidak Terdaftar': 'text-pink-400' }[h] || '');
+            detBody.innerHTML = shown.length ? shown.map(i => `
+                <tr class="bg-zinc-800 hover:bg-zinc-700 border-b border-zinc-700">
+                    <td class="px-4 py-2 font-mono font-semibold">${stoEsc(i.id)}</td>
+                    <td class="px-4 py-2">${stoEsc(i.nama)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(i.size)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(i.lokasiSistem)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(i.statusSistem)}</td>
+                    <td class="px-4 py-2 font-bold ${colorOf(i.hasil)}">${stoEsc(i.hasil)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(i.ditemukanDi)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(i.checker)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(i.tanggal)}</td>
+                </tr>`).join('') : '<tr><td colspan="9" class="text-center py-4">Tidak ada data untuk filter ini.</td></tr>';
+        }
+
+        function exportSTOCompare(type) {
+            if (!stoCmpDetailRows.length) {
+                alert("Tampilkan data terlebih dahulu (atau tidak ada baris untuk filter ini).");
+                return;
+            }
+            const sesiId = document.getElementById('stoCmpSession').value;
+
+            if (type === 'pdf') {
+                const title = `<h2 style="text-align:center; margin-bottom:10px;">Compare STO Manual vs Data Terkunci</h2>`;
+                const info = `<p style="margin-bottom:10px;">Sesi: ${stoEsc(sesiId)}</p>`;
+                const summary = document.getElementById('sto-cmp-summary-table').outerHTML;
+                const detTitle = `<h3 style="margin:16px 0 6px;">${stoEsc(document.getElementById('sto-cmp-detail-title').textContent)}</h3>`;
+                const detail = document.getElementById('sto-cmp-detail-table').outerHTML;
+                const printArea = document.getElementById('printable-area');
+                printArea.innerHTML = title + info + summary + detTitle + detail;
+                printArea.classList.remove('hidden');
+                window.print();
+                printArea.classList.add('hidden');
+            } else if (type === 'excel') {
+                const head = ['Sesi', 'ID Palet', 'Nama Palet', 'Size', 'Lokasi Sistem', 'Status Sistem', 'Hasil', 'Ditemukan Di', 'Checker', 'Tgl STO'];
+                const q = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+                const lines = [head.map(q).join(',')];
+                stoCmpDetailRows.forEach(i => lines.push([sesiId, i.id, i.nama, i.size, i.lokasiSistem, i.statusSistem, i.hasil, i.ditemukanDi, i.checker, i.tanggal].map(q).join(',')));
+                const csvFile = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+                const a = document.createElement("a");
+                a.download = `Compare_STO_Manual_${sesiId}.csv`;
+                a.href = window.URL.createObjectURL(csvFile);
+                a.style.display = "none";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+            }
+        }
+
         // ==========================================
         // --- 11B. LAPORAN HASIL STO BY SCANNER (NEW) ---
         // Sumber data: Sheet "Log Stock Opname"
@@ -2484,6 +2977,9 @@
         window.filterAndRenderScannerReport = filterAndRenderScannerReport;
         window.exportScannerReport = exportScannerReport;
         window.exportScannerDetail = exportScannerDetail;
+        window.startSTOSession = startSTOSession;
+        window.filterAndRenderSTOCompare = filterAndRenderSTOCompare;
+        window.exportSTOCompare = exportSTOCompare;
 
         // --- 11. HISTORY PALET ---
         const HISTORY_PALET_TITLE = 'History Palet';
@@ -2895,6 +3391,9 @@
             window.filterAndRenderScannerReport = filterAndRenderScannerReport;
             window.exportScannerReport = exportScannerReport;
             window.exportScannerDetail = exportScannerDetail;
+            window.startSTOSession = startSTOSession;
+            window.filterAndRenderSTOCompare = filterAndRenderSTOCompare;
+            window.exportSTOCompare = exportSTOCompare;
 
             window.handleLogin = handleLogin;
             window.handleLogout = handleLogout;
