@@ -1497,7 +1497,10 @@
                         <div class="font-bold text-green-400">🔒 Sesi STO Aktif: ${stoEsc(s.id)}</div>
                         <div class="text-gray-400 text-xs mt-1">Tanggal ${stoEsc(s.tanggal)} • ${stoEsc(s.total)} palet terkunci • dimulai oleh ${stoEsc(s.user)}. Daftar palet di bawah diambil dari data terkunci ini.</div>
                     </div>
-                    ${btn('Mulai Sesi Baru', 'bg-zinc-600 hover:bg-zinc-500')}`;
+                    <div class="flex gap-2">
+                        <button type="button" id="sto-end-btn" onclick="endSTOSession()" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg text-sm font-bold whitespace-nowrap">Akhiri Sesi</button>
+                        ${btn('Mulai Sesi Baru', 'bg-zinc-600 hover:bg-zinc-500')}
+                    </div>`;
             } else {
                 el.className = 'p-4 rounded-lg mb-4 border border-amber-600 bg-amber-900/20 flex flex-col md:flex-row md:items-center md:justify-between gap-3';
                 el.innerHTML = `
@@ -1529,6 +1532,58 @@
                 errorMsg = 'Sesi STO belum ada atau gagal dimuat. Jika baru pertama kali, klik "Mulai STO Palet".';
             }
             renderSTOSessionBanner('done', errorMsg);
+        }
+
+        async function endSTOSession() {
+            if (!stoActiveSession) return;
+            const sesi = stoActiveSession;
+            const ok = confirm(`Akhiri sesi ${sesi.id}?\n\nSetelah diakhiri, input STO manual terkunci sampai Anda memulai sesi baru. Laporan Compare sesi ini tetap bisa dilihat.`);
+            if (!ok) return;
+
+            const btn = document.getElementById('sto-end-btn');
+            const msgBox = document.getElementById('sto-message-box');
+            if (btn) { btn.disabled = true; btn.textContent = 'Mengakhiri...'; }
+
+            try {
+                await fetch(MOCK_API_DEPLOY_URL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ endSTO: { sesiId: sesi.id } })
+                });
+
+                // Respon no-cors tidak bisa dibaca, jadi cek sheet sampai status sesi bukan AKTIF lagi
+                let closed = false;
+                for (let i = 0; i < 10 && !closed; i++) {
+                    await new Promise(r => setTimeout(r, 2000));
+                    try {
+                        const sessions = await fetchSTOSessions();
+                        const cur = sessions.find(x => x.id === sesi.id);
+                        closed = !!cur && cur.status !== 'AKTIF';
+                    } catch (e) { /* coba lagi */ }
+                }
+
+                if (closed) {
+                    await fetchMasterDataForSTO();
+                    if (msgBox) {
+                        msgBox.textContent = `✅ Sesi ${sesi.id} telah diakhiri.`;
+                        msgBox.classList.remove('hidden', 'bg-red-800'); msgBox.classList.add('bg-green-800', 'text-white');
+                    }
+                } else {
+                    if (msgBox) {
+                        msgBox.textContent = '⚠️ Status sesi belum berubah di sheet. Pastikan Apps Script sudah di-deploy ulang, lalu coba lagi.';
+                        msgBox.classList.remove('hidden', 'bg-green-800'); msgBox.classList.add('bg-red-800', 'text-white');
+                    }
+                    renderSTOSessionBanner('done');
+                }
+            } catch (error) {
+                console.error(error);
+                if (msgBox) {
+                    msgBox.textContent = '❌ Gagal mengakhiri sesi STO.';
+                    msgBox.classList.remove('hidden', 'bg-green-800'); msgBox.classList.add('bg-red-800', 'text-white');
+                }
+                renderSTOSessionBanner('done');
+            }
         }
 
         async function startSTOSession() {
@@ -1973,6 +2028,10 @@
                 await new Promise(resolve => setTimeout(resolve, 1500));
 
                 msgBox.textContent = `✅ STO Berhasil disimpan! Ditemukan: ${countFound}/${totalSystem}.` + (extraIds.length ? ` Di luar daftar: ${extraBedaLokasi} beda lokasi, ${extraTidakTerdaftar} tidak terdaftar.` : '');
+                if (extraBedaLokasi > 0) {
+                    msgBox.textContent += ` Lokasi ${extraBedaLokasi} palet diperbarui di MASTER PALET.`;
+                    isMasterDataFetched = false; isStockDataFetched = false; // paksa muat ulang data master/stok di halaman lain
+                }
                 msgBox.classList.remove('hidden', 'bg-red-800');
                 msgBox.classList.add('bg-green-800', 'text-white');
                 
@@ -2978,6 +3037,7 @@
         window.exportScannerReport = exportScannerReport;
         window.exportScannerDetail = exportScannerDetail;
         window.startSTOSession = startSTOSession;
+        window.endSTOSession = endSTOSession;
         window.filterAndRenderSTOCompare = filterAndRenderSTOCompare;
         window.exportSTOCompare = exportSTOCompare;
 
@@ -3392,6 +3452,7 @@
             window.exportScannerReport = exportScannerReport;
             window.exportScannerDetail = exportScannerDetail;
             window.startSTOSession = startSTOSession;
+            window.endSTOSession = endSTOSession;
             window.filterAndRenderSTOCompare = filterAndRenderSTOCompare;
             window.exportSTOCompare = exportSTOCompare;
 
