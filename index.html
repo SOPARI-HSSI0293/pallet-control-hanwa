@@ -280,7 +280,17 @@
         }
         
         // --- 2. NAVIGASI STATE ---
+        // Hanya role "Administrator" (kolom Role di sheet Usercontrol) yang boleh membuka menu STO Palet
+        function isAdministrator() {
+            return !!currentUser && String(currentUser.role || '').trim().toLowerCase() === 'administrator';
+        }
+
         function navigate(page) {
+            // Pengaman akses (juga berlaku saat halaman dipulihkan dari localStorage setelah refresh)
+            if (page === 'stoPalet' && !isAdministrator()) {
+                alert('Menu STO Palet hanya dapat diakses oleh Administrator.');
+                page = 'dashboard';
+            }
             localStorage.setItem('currentPage', page);
             if (page !== 'transaksiPalet' && page !== 'stoPalet') {
                 selectedPalletIds = [];
@@ -442,12 +452,14 @@
                             <div class="text-center"><h2 class="text-xl font-bold uppercase mb-1 text-gray-100">Transaksi Palet</h2><p class="text-sm text-gray-400">Log Pergerakan Palet</p></div>
                         </div>
 
+                        ${isAdministrator() ? `
                         <!-- STO Palet: Purple Outline -->
                         <div onclick="navigate('stoPalet')" class="menu-card rounded-xl p-8 shadow-xl border-l-4 border-purple-500">
                             <svg class="icon w-16 h-16 mb-4 mx-auto text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"></path></svg>
                             <div class="text-center"><h2 class="text-xl font-bold uppercase mb-1 text-gray-100">STO Palet</h2><p class="text-sm text-gray-400">Stock Taking Palet</p></div>
                         </div>
-                        
+                        ` : ''}
+
                         <!-- Form & Report STO: Indigo Outline -->
                         <div onclick="navigate('formReportSTO')" class="menu-card rounded-xl p-8 shadow-xl border-l-4 border-indigo-500">
                             <svg class="icon w-16 h-16 mb-4 mx-auto text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
@@ -2200,9 +2212,8 @@
                             <div>
                                 <label class="block text-xs text-gray-400 mb-1">Tampilkan Detail ID Palet</label>
                                 <select id="stoCmpFilter" class="w-full bg-zinc-900 border border-zinc-600 rounded px-2 py-1 text-sm">
-                                    <option value="MISSING">MISSING (ada di sistem, tidak ditemukan)</option>
+                                    <option value="MISSING">MISSING (tidak ditemukan / belum dicek)</option>
                                     <option value="Beda Lokasi">Beda Lokasi (dimaklumi)</option>
-                                    <option value="Belum di-STO">Belum di-STO</option>
                                     <option value="Tidak Terdaftar">Tidak Terdaftar (ada fisik, tidak ada di sistem)</option>
                                     <option value="Sesuai">Sesuai</option>
                                     <option value="ALL">Semua</option>
@@ -2213,7 +2224,7 @@
                             </div>
                         </div>
 
-                        <div id="sto-cmp-cards" class="grid grid-cols-2 md:grid-cols-6 gap-3 mb-6"></div>
+                        <div id="sto-cmp-cards" class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6"></div>
 
                         <div class="overflow-x-auto mb-6">
                             <table id="sto-cmp-summary-table" class="min-w-full text-sm text-left text-gray-300">
@@ -2221,15 +2232,14 @@
                                     <tr>
                                         <th class="px-4 py-3">Nama Palet</th>
                                         <th class="px-4 py-3">Size</th>
-                                        <th class="px-4 py-3 text-center">Total Terkunci</th>
+                                        <th class="px-4 py-3 text-center">Total Data STO</th>
                                         <th class="px-4 py-3 text-center text-green-400">Sesuai</th>
                                         <th class="px-4 py-3 text-center text-orange-400">Beda Lokasi</th>
                                         <th class="px-4 py-3 text-center text-red-400">MISSING</th>
-                                        <th class="px-4 py-3 text-center text-gray-400">Belum di-STO</th>
                                     </tr>
                                 </thead>
                                 <tbody id="sto-cmp-summary-body" class="divide-y divide-zinc-700">
-                                    <tr><td colspan="7" class="text-center py-4">Pilih sesi dan klik Tampilkan Data.</td></tr>
+                                    <tr><td colspan="6" class="text-center py-4">Pilih sesi dan klik Tampilkan Data.</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -2369,6 +2379,7 @@
                         <div class="text-xs">
                             <p>Tanggal Check : ........................................</p>
                             <p class="mt-1 font-bold text-sm">Nama Palet : ${selectedName}</p>
+                            <p class="mt-1">Lokasi : ........................................</p>
                         </div>
                         <h3 class="text-center font-bold text-xl uppercase flex-grow">FORM CEK STO PALET</h3>
                         <div class="text-xs">
@@ -2581,7 +2592,7 @@
         
         // ==========================================
         // --- 11A. COMPARE STO MANUAL vs DATA TERKUNCI (SNAPSHOT) ---
-        // Hasil per ID: Sesuai | Beda Lokasi (dimaklumi) | MISSING | Belum di-STO
+        // Hasil per ID: Sesuai | Beda Lokasi (dimaklumi) | MISSING (tidak ditemukan / belum dicek)
         // Plus daftar "Tidak Terdaftar" (ada fisik, tidak ada di snapshot)
         // ==========================================
         let stoCmpDetailRows = []; // baris detail yang sedang tampil (untuk export)
@@ -2620,7 +2631,7 @@
 
             const items = snap.map(sn => {
                 const b = best[norm(sn.id)];
-                let hasil = 'Belum di-STO', ditemukanDi = '-', checker = '-', tanggal = '-';
+                let hasil = 'MISSING', ditemukanDi = '-', checker = '-', tanggal = '-'; // belum dicek di STO juga dihitung MISSING
                 if (b) {
                     checker = b.row.checker || '-';
                     tanggal = b.row.tanggal || '-';
@@ -2648,11 +2659,11 @@
             const detTitle = document.getElementById('sto-cmp-detail-title');
 
             if (!sesiId) {
-                sumBody.innerHTML = '<tr><td colspan="7" class="text-center py-4">Belum ada sesi STO.</td></tr>';
+                sumBody.innerHTML = '<tr><td colspan="6" class="text-center py-4">Belum ada sesi STO.</td></tr>';
                 return;
             }
 
-            sumBody.innerHTML = '<tr><td colspan="7" class="text-center py-4">Memuat data...</td></tr>';
+            sumBody.innerHTML = '<tr><td colspan="6" class="text-center py-4">Memuat data...</td></tr>';
             detBody.innerHTML = '<tr><td colspan="9" class="text-center py-4">Memuat data...</td></tr>';
 
             let items;
@@ -2671,11 +2682,10 @@
             const count = h => items.filter(i => i.hasil === h).length;
             const total = items.filter(i => i.hasil !== 'Tidak Terdaftar').length;
             const cardDefs = [
-                ['Total Terkunci', total, 'text-white'],
+                ['Total Data STO', total, 'text-white'],
                 ['Sesuai', count('Sesuai'), 'text-green-400'],
                 ['Beda Lokasi', count('Beda Lokasi'), 'text-orange-400'],
                 ['MISSING', count('MISSING'), 'text-red-400'],
-                ['Belum di-STO', count('Belum di-STO'), 'text-gray-400'],
                 ['Tidak Terdaftar', count('Tidak Terdaftar'), 'text-pink-400']
             ];
             cards.innerHTML = cardDefs.map(c => `
@@ -2688,13 +2698,12 @@
             const groups = {};
             items.filter(i => i.hasil !== 'Tidak Terdaftar').forEach(i => {
                 const key = i.nama + '||' + i.size;
-                if (!groups[key]) groups[key] = { nama: i.nama, size: i.size, total: 0, sesuai: 0, beda: 0, missing: 0, belum: 0 };
+                if (!groups[key]) groups[key] = { nama: i.nama, size: i.size, total: 0, sesuai: 0, beda: 0, missing: 0 };
                 const g = groups[key];
                 g.total++;
                 if (i.hasil === 'Sesuai') g.sesuai++;
                 else if (i.hasil === 'Beda Lokasi') g.beda++;
-                else if (i.hasil === 'MISSING') g.missing++;
-                else g.belum++;
+                else g.missing++;
             });
             const gList = Object.values(groups).sort((a, b) => a.nama.localeCompare(b.nama) || String(a.size).localeCompare(String(b.size)));
             sumBody.innerHTML = gList.length ? gList.map(g => `
@@ -2705,8 +2714,7 @@
                     <td class="px-4 py-2 text-center font-bold text-green-400">${g.sesuai}</td>
                     <td class="px-4 py-2 text-center font-bold text-orange-400">${g.beda}</td>
                     <td class="px-4 py-2 text-center font-bold text-red-400">${g.missing}</td>
-                    <td class="px-4 py-2 text-center font-bold text-gray-400">${g.belum}</td>
-                </tr>`).join('') : '<tr><td colspan="7" class="text-center py-4">Tidak ada data snapshot untuk sesi ini.</td></tr>';
+                </tr>`).join('') : '<tr><td colspan="6" class="text-center py-4">Tidak ada data snapshot untuk sesi ini.</td></tr>';
 
             // Detail per ID sesuai filter
             const shown = items.filter(i => filter === 'ALL' ? true : i.hasil === filter)
@@ -2714,7 +2722,7 @@
             stoCmpDetailRows = shown;
             detTitle.textContent = `Detail ID Palet - ${filter === 'ALL' ? 'Semua' : filter} (${shown.length})`;
 
-            const colorOf = h => ({ 'Sesuai': 'text-green-400', 'Beda Lokasi': 'text-orange-400', 'MISSING': 'text-red-400', 'Belum di-STO': 'text-gray-400', 'Tidak Terdaftar': 'text-pink-400' }[h] || '');
+            const colorOf = h => ({ 'Sesuai': 'text-green-400', 'Beda Lokasi': 'text-orange-400', 'MISSING': 'text-red-400', 'Tidak Terdaftar': 'text-pink-400' }[h] || '');
             detBody.innerHTML = shown.length ? shown.map(i => `
                 <tr class="bg-zinc-800 hover:bg-zinc-700 border-b border-zinc-700">
                     <td class="px-4 py-2 font-mono font-semibold">${stoEsc(i.id)}</td>
