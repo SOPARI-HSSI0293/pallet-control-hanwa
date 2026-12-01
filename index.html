@@ -364,6 +364,10 @@
                     container.innerHTML = createFormReportSTOView();
                     initFormReportSTO();
                     break;
+                case 'summarySTO':
+                    container.innerHTML = createSummarySTOView();
+                    initSummarySTO();
+                    break;
                 case 'dashboard':
                 default:
                     container.innerHTML = createDashboardView();
@@ -464,6 +468,12 @@
                         <div onclick="navigate('formReportSTO')" class="menu-card rounded-xl p-8 shadow-xl border-l-4 border-indigo-500">
                             <svg class="icon w-16 h-16 mb-4 mx-auto text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
                             <div class="text-center"><h2 class="text-xl font-bold uppercase mb-1 text-gray-100">Form & Report STO</h2><p class="text-sm text-gray-400">Cetak Form & Laporan</p></div>
+                        </div>
+
+                        <!-- Summary STO: Teal Outline -->
+                        <div onclick="navigate('summarySTO')" class="menu-card rounded-xl p-8 shadow-xl border-l-4 border-teal-500">
+                            <svg class="icon w-16 h-16 mb-4 mx-auto text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
+                            <div class="text-center"><h2 class="text-xl font-bold uppercase mb-1 text-gray-100">Summary STO</h2><p class="text-sm text-gray-400">Tren & Insight Pergerakan</p></div>
                         </div>
 
                         <!-- Dashboard Analitik: Cyan Outline -->
@@ -1458,7 +1468,9 @@
                 user: String(stoField(r, h, 'DIBUAT OLEH', 2)).trim(),
                 mulai: String(stoField(r, h, 'WAKTU MULAI', 3)).trim(),
                 status: String(stoField(r, h, 'STATUS', 4)).trim().toUpperCase(),
-                total: stoField(r, h, 'TOTAL PALET', 5)
+                total: stoField(r, h, 'TOTAL PALET', 5),
+                hilang: stoField(r, h, 'DITANDAI HILANG', 7),
+                dilewati: stoField(r, h, 'DILEWATI', 8)
             })).filter(s => s.id.startsWith('STO-')).reverse(); // terbaru di atas
         }
 
@@ -1507,11 +1519,11 @@
                 el.innerHTML = `
                     <div class="text-sm">
                         <div class="font-bold text-green-400">🔒 Sesi STO Aktif: ${stoEsc(s.id)}</div>
-                        <div class="text-gray-400 text-xs mt-1">Tanggal ${stoEsc(s.tanggal)} • ${stoEsc(s.total)} palet terkunci • dimulai oleh ${stoEsc(s.user)}. Daftar palet di bawah diambil dari data terkunci ini.</div>
+                        <div class="text-gray-400 text-xs mt-1">Tanggal ${stoEsc(s.tanggal)} • ${stoEsc(s.total)} palet terkunci • dimulai oleh ${stoEsc(s.user)}. Daftar palet di bawah diambil dari data terkunci ini. Palet yang tidak ditemukan akan ditandai Hilang saat sesi diakhiri.</div>
                     </div>
                     <div class="flex gap-2">
                         <button type="button" id="sto-end-btn" onclick="endSTOSession()" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg text-sm font-bold whitespace-nowrap">Akhiri Sesi</button>
-                        ${btn('Mulai Sesi Baru', 'bg-zinc-600 hover:bg-zinc-500')}
+                        <button type="button" id="sto-cancel-btn" onclick="cancelSTOSession()" class="bg-zinc-600 hover:bg-zinc-500 text-white px-4 py-2 rounded-lg text-sm font-bold whitespace-nowrap">Batalkan Sesi</button>
                     </div>`;
             } else {
                 el.className = 'p-4 rounded-lg mb-4 border border-amber-600 bg-amber-900/20 flex flex-col md:flex-row md:items-center md:justify-between gap-3';
@@ -1546,60 +1558,102 @@
             renderSTOSessionBanner('done', errorMsg);
         }
 
-        async function endSTOSession() {
-            if (!stoActiveSession) return;
-            const sesi = stoActiveSession;
-            const ok = confirm(`Akhiri sesi ${sesi.id}?\n\nSetelah diakhiri, input STO manual terkunci sampai Anda memulai sesi baru. Laporan Compare sesi ini tetap bisa dilihat.`);
-            if (!ok) return;
-
-            const btn = document.getElementById('sto-end-btn');
+        // Kirim perintah tutup sesi lalu tunggu sampai status berubah di sheet (respon no-cors tidak bisa dibaca)
+        async function closeSTOSession(sesi, cancel) {
             const msgBox = document.getElementById('sto-message-box');
-            if (btn) { btn.disabled = true; btn.textContent = 'Mengakhiri...'; }
+            const endBtn = document.getElementById('sto-end-btn');
+            const cancelBtn = document.getElementById('sto-cancel-btn');
+            if (endBtn) { endBtn.disabled = true; endBtn.textContent = cancel ? 'Akhiri Sesi' : 'Memproses...'; }
+            if (cancelBtn) { cancelBtn.disabled = true; cancelBtn.textContent = cancel ? 'Memproses...' : 'Batalkan Sesi'; }
+            const show = (ok, text) => {
+                if (!msgBox) return;
+                msgBox.textContent = text;
+                msgBox.classList.remove('hidden', ok ? 'bg-red-800' : 'bg-green-800');
+                msgBox.classList.add(ok ? 'bg-green-800' : 'bg-red-800', 'text-white');
+            };
 
             try {
                 await fetch(MOCK_API_DEPLOY_URL, {
                     method: 'POST',
                     mode: 'no-cors',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ endSTO: { sesiId: sesi.id } })
+                    body: JSON.stringify({ endSTO: { sesiId: sesi.id, cancel: cancel, username: currentUser ? currentUser.username : 'Guest' } })
                 });
 
-                // Respon no-cors tidak bisa dibaca, jadi cek sheet sampai status sesi bukan AKTIF lagi
-                let closed = false;
-                for (let i = 0; i < 10 && !closed; i++) {
+                let closed = null;
+                for (let i = 0; i < 12 && !closed; i++) {
                     await new Promise(r => setTimeout(r, 2000));
                     try {
                         const sessions = await fetchSTOSessions();
                         const cur = sessions.find(x => x.id === sesi.id);
-                        closed = !!cur && cur.status !== 'AKTIF';
+                        if (cur && cur.status !== 'AKTIF') closed = cur;
                     } catch (e) { /* coba lagi */ }
                 }
 
                 if (closed) {
                     await fetchMasterDataForSTO();
-                    if (msgBox) {
-                        msgBox.textContent = `✅ Sesi ${sesi.id} telah diakhiri.`;
-                        msgBox.classList.remove('hidden', 'bg-red-800'); msgBox.classList.add('bg-green-800', 'text-white');
-                    }
+                    isMasterDataFetched = false; isStockDataFetched = false;
+                    if (cancel) show(true, `✅ Sesi ${sesi.id} dibatalkan. Data master tidak diubah.`);
+                    else show(true, `✅ Sesi ${sesi.id} diakhiri. ${closed.hilang || 0} palet ditandai Hilang di MASTER PALET` + (parseInt(closed.dilewati, 10) > 0 ? `, ${closed.dilewati} dilewati karena datanya berubah sejak STO dimulai.` : '.'));
                 } else {
-                    if (msgBox) {
-                        msgBox.textContent = '⚠️ Status sesi belum berubah di sheet. Pastikan Apps Script sudah di-deploy ulang, lalu coba lagi.';
-                        msgBox.classList.remove('hidden', 'bg-green-800'); msgBox.classList.add('bg-red-800', 'text-white');
-                    }
+                    show(false, '⚠️ Sesi belum tertutup di sheet. Pastikan Apps Script sudah di-deploy ulang. Jika masih gagal, cek menu Executions di Apps Script.');
                     renderSTOSessionBanner('done');
                 }
             } catch (error) {
                 console.error(error);
-                if (msgBox) {
-                    msgBox.textContent = '❌ Gagal mengakhiri sesi STO.';
-                    msgBox.classList.remove('hidden', 'bg-green-800'); msgBox.classList.add('bg-red-800', 'text-white');
-                }
+                show(false, '❌ Gagal memproses sesi STO.');
                 renderSTOSessionBanner('done');
             }
         }
 
+        async function endSTOSession() {
+            if (!stoActiveSession) return;
+            const sesi = stoActiveSession;
+
+            // Pratinjau: palet apa saja yang akan ditandai Hilang
+            let detail = [];
+            try { detail = await fetchSTODetailAll(); } catch (e) { console.warn('Detail STO belum ada:', e); }
+            const rank = { 'Ditemukan': 3, 'Ditemukan Beda Lokasi': 2, 'Tidak Ditemukan': 1 };
+            const best = {}, checked = new Set();
+            detail.filter(d => d.sesi === sesi.id && d.hasil !== 'Tidak Terdaftar').forEach(d => {
+                const id = d.id.toUpperCase();
+                checked.add(id);
+                const r = rank[d.hasil] || 0;
+                if (r > (best[id] || 0)) best[id] = r;
+            });
+            let baru = 0, sudah = 0, tidakDitemukan = 0, belum = 0;
+            const belumByLokasi = {};
+            stoSourceData.forEach(r => {
+                const id = String(r['ID PALET']).trim().toUpperCase();
+                if ((best[id] || 0) >= 2) return;
+                if (String(r['STATUS']).trim().toUpperCase() === 'HILANG') { sudah++; return; }
+                baru++;
+                if (checked.has(id)) tidakDitemukan++;
+                else { belum++; const l = String(r['LOKASI'] || '-').trim(); belumByLokasi[l] = (belumByLokasi[l] || 0) + 1; }
+            });
+
+            let msg = `Akhiri sesi ${sesi.id}?\n\nPalet yang akan ditandai HILANG di MASTER PALET: ${baru}\n  - Tidak ditemukan saat dicek: ${tidakDitemukan}\n  - Belum dicek sama sekali: ${belum}`;
+            if (sudah > 0) msg += `\n(${sudah} palet sudah berstatus Hilang sebelumnya, tidak diproses lagi)`;
+            msg += `\n\nPalet berstatus Hilang tidak lagi dihitung sebagai stok. Setelah diakhiri, input STO terkunci sampai sesi baru dimulai.`;
+            if (!confirm(msg)) return;
+
+            if (belum > 0) {
+                const top = Object.entries(belumByLokasi).sort((a, b) => b[1] - a[1]).slice(0, 5).map(x => `${x[0]} (${x[1]})`).join(', ');
+                const ok2 = confirm(`PERHATIAN: ${belum} palet belum dicek sama sekali, terbanyak di: ${top}.\n\nJika ada lokasi yang belum di-STO, batalkan dulu dan selesaikan STO lokasi tersebut.\n\nTetap akhiri sesi dan tandai semuanya Hilang?`);
+                if (!ok2) return;
+            }
+            await closeSTOSession(sesi, false);
+        }
+
+        async function cancelSTOSession() {
+            if (!stoActiveSession) return;
+            const ok = confirm(`Batalkan sesi ${stoActiveSession.id}?\n\nData master TIDAK diubah dan tidak ada palet yang ditandai Hilang. Gunakan ini hanya jika sesi dimulai tidak sengaja atau salah.`);
+            if (!ok) return;
+            await closeSTOSession(stoActiveSession, true);
+        }
+
         async function startSTOSession() {
-            const ok = confirm('Mulai STO Palet?\n\nSeluruh data MASTER PALET saat ini akan DIKUNCI sebagai data pembanding. Sesi STO aktif sebelumnya (jika ada) akan ditutup.');
+            const ok = confirm('Mulai STO Palet?\n\nSeluruh data MASTER PALET saat ini akan DIKUNCI sebagai data pembanding.');
             if (!ok) return;
 
             const btn = document.getElementById('sto-start-btn');
@@ -1764,7 +1818,7 @@
                     return;
                 }
 
-                const uniqueLocations = [...new Set(data.map(item => String(item['LOKASI']).trim()).filter(loc => loc && loc !== '-'))].sort();
+                const uniqueLocations = [...new Set(data.map(item => String(item['LOKASI']).trim()).filter(loc => loc && loc !== '-' && loc.toUpperCase() !== 'TIDAK DITEMUKAN'))].sort();
                 lokasiEl.innerHTML = createOptionHtml(uniqueLocations.map(l => ({ value: l, label: l })), 'Pilih Lokasi');
                 lokasiEl.disabled = false;
                 if(statusMessageEl) statusMessageEl.textContent = "Siap melakukan STO.";
@@ -2602,7 +2656,7 @@
             if (!sel) return;
             stoCmpSnapshotAll = null;
             try {
-                const sessions = await fetchSTOSessions();
+                const sessions = (await fetchSTOSessions()).filter(x => x.status !== 'DIBATALKAN');
                 if (!sessions.length) {
                     sel.innerHTML = '<option value="">Belum ada sesi STO</option>';
                     return;
@@ -3046,8 +3100,433 @@
         window.exportScannerDetail = exportScannerDetail;
         window.startSTOSession = startSTOSession;
         window.endSTOSession = endSTOSession;
+        window.cancelSTOSession = cancelSTOSession;
         window.filterAndRenderSTOCompare = filterAndRenderSTOCompare;
         window.exportSTOCompare = exportSTOCompare;
+        window.renderSummarySTO = renderSummarySTO;
+        window.renderSummaryInsight = renderSummaryInsight;
+        window.renderSummaryList = renderSummaryList;
+        window.pickSummarySession = pickSummarySession;
+        window.exportSummarySTO = exportSummarySTO;
+
+        // ==========================================
+        // --- 10C. SUMMARY STO (TREN BULANAN + INSIGHT PERGERAKAN PALET) ---
+        // Sumber: sheet "Sesi STO", "Snapshot STO", "Detail STO Manual" (hanya dibaca, tidak mengubah data)
+        // Definisi:
+        //   Data Awal  = jumlah palet pada snapshot terkunci
+        //   Aktual Ada = Sesuai + Beda Lokasi (palet yang benar-benar ditemukan secara fisik)
+        //   MISSING    = tidak ditemukan atau belum dicek
+        //   Tidak Terdaftar = ditemukan fisik tapi tidak ada di snapshot
+        // ==========================================
+        const SUMMARY_STO_TITLE = 'Summary STO';
+        let sumChrono = [];     // sesi kronologis (lama -> baru)
+        let sumResult = {};     // sesiId -> { items, map, unreg }
+        let sumFound = {};      // ID -> [{ idx, tanggal, lokasi }] riwayat "terkonfirmasi ada"
+        let sumInsight = null;  // hasil analisis sesi yang sedang dipilih
+        let sumListHeaders = [];
+        let sumListRows = [];
+
+        function sumParseDate(v) {
+            const s = String(v || '').trim();
+            let m = s.match(/^Date\((\d+),\s*(\d+),\s*(\d+)/);
+            if (m) return { y: +m[1], m: +m[2] + 1, d: +m[3] }; // bulan GViz 0-based
+            m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+            if (m) return { y: +m[1], m: +m[2], d: +m[3] };
+            m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+            if (m) return { y: +m[3], m: +m[2], d: +m[1] };
+            return null;
+        }
+
+        function sumFmtDate(v) {
+            const d = sumParseDate(v);
+            return d ? `${String(d.d).padStart(2, '0')}/${String(d.m).padStart(2, '0')}/${d.y}` : String(v || '-');
+        }
+
+        function sumMetrics(sesiId) {
+            const r = sumResult[sesiId];
+            const items = r.items.filter(i => i.hasil !== 'Tidak Terdaftar');
+            const cnt = h => items.filter(i => i.hasil === h).length;
+            const awal = items.length, sesuai = cnt('Sesuai'), beda = cnt('Beda Lokasi'), missing = cnt('MISSING');
+            const aktual = sesuai + beda;
+            return { awal, sesuai, beda, aktual, missing, unreg: r.unreg.length, akurasi: awal ? (aktual / awal) * 100 : 0 };
+        }
+
+        // Berapa STO berturut-turut (berakhir di idx) sebuah palet berstatus MISSING
+        function sumMissStreak(id, idx) {
+            let n = 0;
+            for (let i = idx; i >= 0; i--) {
+                const it = sumResult[sumChrono[i].id].map[id];
+                if (it && it.hasil === 'MISSING') n++; else break;
+            }
+            return n;
+        }
+
+        function createSummarySTOView() {
+            const years = [];
+            for (let y = 2026; y <= 2036; y++) years.push(y);
+            return `
+                <div id="summary-sto-view" class="app-view p-6 max-w-6xl mx-auto">
+                    ${createHeader(SUMMARY_STO_TITLE, 'dashboard')}
+
+                    <div class="bg-zinc-800 p-6 rounded-xl shadow-lg mb-8">
+                        <div class="flex justify-between items-center mb-4 border-b border-zinc-700 pb-2">
+                            <h2 class="text-xl font-bold text-green-400">1. Tren STO per Bulan</h2>
+                            <div class="flex items-center gap-2">
+                                <label class="text-xs text-gray-400">Tahun</label>
+                                <select id="sumYear" onchange="renderSummarySTO()" class="bg-zinc-900 border border-zinc-600 rounded px-2 py-1 text-sm">
+                                    ${years.map(y => `<option value="${y}">${y}</option>`).join('')}
+                                </select>
+                            </div>
+                        </div>
+                        <p class="text-xs text-gray-500 mb-3">Jika ada lebih dari satu sesi dalam sebulan, yang ditampilkan adalah sesi terakhir. Klik baris untuk melihat insight sesinya.</p>
+                        <div class="overflow-x-auto">
+                            <table class="min-w-full text-sm text-left text-gray-300">
+                                <thead class="bg-zinc-900 text-xs uppercase text-gray-400">
+                                    <tr>
+                                        <th class="px-4 py-3">Bulan</th>
+                                        <th class="px-4 py-3">Sesi</th>
+                                        <th class="px-4 py-3 text-center">Data Awal</th>
+                                        <th class="px-4 py-3 text-center text-green-400">Aktual Ada</th>
+                                        <th class="px-4 py-3 text-center">Sesuai</th>
+                                        <th class="px-4 py-3 text-center text-orange-400">Beda Lokasi</th>
+                                        <th class="px-4 py-3 text-center text-red-400">MISSING</th>
+                                        <th class="px-4 py-3 text-center text-pink-400">Tidak Terdaftar</th>
+                                        <th class="px-4 py-3">Akurasi</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="sum-month-body" class="divide-y divide-zinc-700">
+                                    <tr><td colspan="9" class="text-center py-4">Memuat data...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="bg-zinc-800 p-6 rounded-xl shadow-lg mb-8">
+                        <div class="flex justify-between items-center mb-4 border-b border-zinc-700 pb-2">
+                            <h2 class="text-xl font-bold text-green-400">2. Insight Pergerakan Palet</h2>
+                            <div class="flex items-center gap-2">
+                                <label class="text-xs text-gray-400">Sesi STO</label>
+                                <select id="sumSession" onchange="renderSummaryInsight()" class="bg-zinc-900 border border-zinc-600 rounded px-2 py-1 text-sm"></select>
+                            </div>
+                        </div>
+                        <div id="sum-cards" class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-5"></div>
+                        <ul id="sum-insights" class="list-disc list-inside space-y-1 text-sm text-gray-300 mb-6"></ul>
+
+                        <h3 class="text-sm font-bold text-gray-300 mb-2">Data Awal vs Aktual per Jenis Palet</h3>
+                        <div class="overflow-x-auto">
+                            <table class="min-w-full text-sm text-left text-gray-300">
+                                <thead class="bg-zinc-900 text-xs uppercase text-gray-400">
+                                    <tr>
+                                        <th class="px-4 py-3">Nama Palet</th>
+                                        <th class="px-4 py-3">Size</th>
+                                        <th class="px-4 py-3 text-center">Data Awal</th>
+                                        <th class="px-4 py-3 text-center text-green-400">Aktual Ada</th>
+                                        <th class="px-4 py-3 text-center text-red-400">MISSING</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="sum-type-body" class="divide-y divide-zinc-700">
+                                    <tr><td colspan="5" class="text-center py-4">Memuat data...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="bg-zinc-800 p-6 rounded-xl shadow-lg mb-8">
+                        <div class="flex justify-between items-center mb-4 border-b border-zinc-700 pb-2">
+                            <h2 class="text-xl font-bold text-green-400">3. Detail Palet</h2>
+                            <div class="flex gap-2">
+                                <button onclick="exportSummarySTO('pdf')" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded text-sm">PDF</button>
+                                <button onclick="exportSummarySTO('excel')" class="bg-green-700 hover:bg-green-800 text-white px-3 py-1.5 rounded text-sm">Excel</button>
+                            </div>
+                        </div>
+                        <div class="mb-4">
+                            <select id="sumListType" onchange="renderSummaryList()" class="bg-zinc-900 border border-zinc-600 rounded px-2 py-1 text-sm"></select>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table id="sum-list-table" class="min-w-full text-sm text-left text-gray-300">
+                                <thead id="sum-list-head" class="bg-zinc-900 text-xs uppercase text-gray-400"></thead>
+                                <tbody id="sum-list-body" class="divide-y divide-zinc-700">
+                                    <tr><td class="text-center py-4">Memuat data...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div id="printable-area" class="hidden bg-white text-black p-8"></div>
+                </div>
+            `;
+        }
+
+        async function initSummarySTO() {
+            const statusEl = document.getElementById(getStatusMessageId(SUMMARY_STO_TITLE));
+            const monthBody = document.getElementById('sum-month-body');
+            try {
+                if (statusEl) statusEl.textContent = 'Memuat data STO...';
+                const sessionsNewest = (await fetchSTOSessions()).filter(x => x.status !== 'DIBATALKAN');
+                if (!sessionsNewest.length) {
+                    monthBody.innerHTML = '<tr><td colspan="9" class="text-center py-4">Belum ada sesi STO. Mulai sesi dari menu STO Palet.</td></tr>';
+                    document.getElementById('sum-type-body').innerHTML = '<tr><td colspan="5" class="text-center py-4">-</td></tr>';
+                    document.getElementById('sum-list-body').innerHTML = '<tr><td class="text-center py-4">-</td></tr>';
+                    if (statusEl) statusEl.textContent = 'Belum ada data STO';
+                    return;
+                }
+                const snapAll = await fetchSTOSnapshotAll();
+                let detAll = [];
+                try { detAll = await fetchSTODetailAll(); } catch (e) { console.warn('Detail STO belum ada:', e); }
+
+                sumChrono = sessionsNewest.slice().reverse();
+                sumResult = {}; sumFound = {};
+                sumChrono.forEach((s, idx) => {
+                    const items = buildSTOCompare(s.id, snapAll, detAll);
+                    const map = {}, unreg = [];
+                    items.forEach(i => { if (i.hasil === 'Tidak Terdaftar') unreg.push(i); else map[String(i.id).toUpperCase()] = i; });
+                    sumResult[s.id] = { items, map, unreg };
+                    Object.keys(map).forEach(id => {
+                        const it = map[id];
+                        if (it.hasil === 'Sesuai' || it.hasil === 'Beda Lokasi') {
+                            (sumFound[id] = sumFound[id] || []).push({ idx, tanggal: s.tanggal, lokasi: it.ditemukanDi });
+                        }
+                    });
+                });
+
+                const newest = sessionsNewest[0];
+                const nd = sumParseDate(newest.tanggal);
+                const yearSel = document.getElementById('sumYear');
+                const wantYear = String(nd ? nd.y : new Date().getFullYear());
+                if ([...yearSel.options].some(o => o.value === wantYear)) yearSel.value = wantYear;
+
+                document.getElementById('sumSession').innerHTML = sessionsNewest.map(s =>
+                    `<option value="${stoEsc(s.id)}">${stoEsc(s.id)} (${stoEsc(sumFmtDate(s.tanggal))}) - ${stoEsc(s.status)}</option>`).join('');
+
+                if (statusEl) statusEl.textContent = 'Siap';
+                renderSummarySTO();
+                renderSummaryInsight();
+            } catch (e) {
+                console.error('Gagal memuat Summary STO:', e);
+                monthBody.innerHTML = '<tr><td colspan="9" class="text-center py-4 text-red-400">Gagal memuat data STO.</td></tr>';
+                if (statusEl) statusEl.textContent = 'Gagal memuat data';
+            }
+        }
+
+        function renderSummarySTO() {
+            const body = document.getElementById('sum-month-body');
+            if (!body || !sumChrono.length) return;
+            const year = parseInt(document.getElementById('sumYear').value, 10);
+
+            // Kelompokkan per bulan pada tahun terpilih, ambil sesi terakhir tiap bulan
+            const byMonth = {};
+            sumChrono.forEach(s => {
+                const d = sumParseDate(s.tanggal);
+                if (!d || d.y !== year) return;
+                (byMonth[d.m] = byMonth[d.m] || []).push(s);
+            });
+            const months = Object.keys(byMonth).map(Number).sort((a, b) => a - b);
+            if (!months.length) {
+                body.innerHTML = `<tr><td colspan="9" class="text-center py-4">Belum ada sesi STO pada tahun ${year}.</td></tr>`;
+                return;
+            }
+            body.innerHTML = months.map(m => {
+                const list = byMonth[m];
+                const s = list[list.length - 1];
+                const k = sumMetrics(s.id);
+                const bar = Math.max(0, Math.min(100, k.akurasi));
+                const barColor = bar >= 95 ? 'bg-green-500' : bar >= 85 ? 'bg-yellow-500' : 'bg-red-500';
+                return `
+                    <tr onclick="pickSummarySession('${stoEsc(s.id)}')" class="bg-zinc-800 hover:bg-zinc-700 border-b border-zinc-700 cursor-pointer">
+                        <td class="px-4 py-2 font-medium text-green-400">${MONTHS_ID[m - 1]}</td>
+                        <td class="px-4 py-2 text-xs">${stoEsc(s.id)}${list.length > 1 ? ` <span class="text-gray-500">(${list.length} sesi)</span>` : ''}${s.status === 'AKTIF' ? ' <span class="text-amber-400">• berjalan</span>' : ''}</td>
+                        <td class="px-4 py-2 text-center font-bold">${k.awal}</td>
+                        <td class="px-4 py-2 text-center font-bold text-green-400">${k.aktual}</td>
+                        <td class="px-4 py-2 text-center">${k.sesuai}</td>
+                        <td class="px-4 py-2 text-center text-orange-400">${k.beda}</td>
+                        <td class="px-4 py-2 text-center font-bold text-red-400">${k.missing}</td>
+                        <td class="px-4 py-2 text-center text-pink-400">${k.unreg}</td>
+                        <td class="px-4 py-2 text-xs" style="min-width:110px">
+                            <div class="font-bold mb-1">${k.akurasi.toFixed(1)}%</div>
+                            <div class="w-full bg-zinc-700 rounded h-1.5"><div class="${barColor} h-1.5 rounded" style="width:${bar}%"></div></div>
+                        </td>
+                    </tr>`;
+            }).join('');
+        }
+
+        function pickSummarySession(id) {
+            const sel = document.getElementById('sumSession');
+            if (sel) sel.value = id;
+            renderSummaryInsight();
+            const el = document.getElementById('sum-cards');
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        function renderSummaryInsight() {
+            const sesiId = document.getElementById('sumSession').value;
+            if (!sesiId || !sumResult[sesiId]) return;
+
+            const idx = sumChrono.findIndex(s => s.id === sesiId);
+            const sesi = sumChrono[idx];
+            const prev = idx > 0 ? sumChrono[idx - 1] : null;
+            const cur = sumResult[sesiId];
+            const prevMap = prev ? sumResult[prev.id].map : null;
+            const k = sumMetrics(sesiId);
+
+            // --- Analisis pergerakan ---
+            const hilang = [], kembali = [], pindah = [], tidakTerdaftar = [];
+            Object.keys(cur.map).forEach(id => {
+                const it = cur.map[id];
+                if (it.hasil === 'MISSING') {
+                    const streak = sumMissStreak(id, idx);
+                    const prevIt = prevMap ? prevMap[id] : null;
+                    let kondisi;
+                    if (prevMap && !prevIt) kondisi = 'Palet baru di master, belum pernah ditemukan';
+                    else if (streak >= 2) kondisi = `Hilang berturut-turut ${streak} STO`;
+                    else kondisi = prev ? 'Baru hilang (STO sebelumnya masih ada)' : 'Tidak ditemukan';
+                    const seen = (sumFound[id] || []).filter(e => e.idx < idx).pop();
+                    hilang.push({ it, streak, kondisi, seen });
+                } else if (prevMap && prevMap[id] && prevMap[id].hasil === 'MISSING') {
+                    kembali.push({ it, lama: sumMissStreak(id, idx - 1) });
+                }
+                if (it.hasil === 'Beda Lokasi') pindah.push(it);
+            });
+
+            const earlierUnreg = {};
+            for (let i = 0; i < idx; i++) sumResult[sumChrono[i].id].unreg.forEach(u => { earlierUnreg[String(u.id).toUpperCase()] = sumChrono[i].tanggal; });
+            cur.unreg.forEach(u => {
+                const before = earlierUnreg[String(u.id).toUpperCase()];
+                tidakTerdaftar.push({ it: u, catatan: before ? `Sudah pernah muncul di STO ${sumFmtDate(before)}` : 'Baru terdeteksi' });
+            });
+
+            // --- Kartu ---
+            const cardDefs = [
+                ['Data Awal', k.awal, 'text-white'],
+                ['Aktual Ada', k.aktual, 'text-green-400'],
+                ['MISSING', k.missing, 'text-red-400'],
+                ['Tidak Terdaftar', k.unreg, 'text-pink-400'],
+                ['Akurasi', k.akurasi.toFixed(1) + '%', k.akurasi >= 95 ? 'text-green-400' : k.akurasi >= 85 ? 'text-yellow-400' : 'text-red-400']
+            ];
+            document.getElementById('sum-cards').innerHTML = cardDefs.map(c => `
+                <div class="bg-zinc-900 rounded-lg p-3 text-center border border-zinc-700">
+                    <div class="text-xs uppercase text-gray-400">${c[0]}</div>
+                    <div class="text-2xl font-extrabold ${c[2]}">${c[1]}</div>
+                </div>`).join('');
+
+            // --- Jenis palet ---
+            const groups = {};
+            Object.values(cur.map).forEach(i => {
+                const key = i.nama + '||' + i.size;
+                if (!groups[key]) groups[key] = { nama: i.nama, size: i.size, awal: 0, aktual: 0, missing: 0 };
+                groups[key].awal++;
+                if (i.hasil === 'MISSING') groups[key].missing++; else groups[key].aktual++;
+            });
+            const gList = Object.values(groups).sort((a, b) => b.missing - a.missing || a.nama.localeCompare(b.nama) || String(a.size).localeCompare(String(b.size)));
+            document.getElementById('sum-type-body').innerHTML = gList.map(g => `
+                <tr class="bg-zinc-800 hover:bg-zinc-700 border-b border-zinc-700">
+                    <td class="px-4 py-2 font-medium text-green-400">${stoEsc(g.nama || '-')}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(g.size || '-')}</td>
+                    <td class="px-4 py-2 text-center font-bold">${g.awal}</td>
+                    <td class="px-4 py-2 text-center font-bold text-green-400">${g.aktual}</td>
+                    <td class="px-4 py-2 text-center font-bold ${g.missing ? 'text-red-400' : 'text-gray-500'}">${g.missing}</td>
+                </tr>`).join('');
+
+            // --- Kalimat insight otomatis ---
+            const pct = n => k.awal ? (n / k.awal * 100).toFixed(1) : '0.0';
+            const tips = [];
+            if (sesi.status === 'AKTIF') tips.push(`<span class="text-amber-400">Sesi ini masih berjalan, jadi angka MISSING masih sementara (lokasi yang belum dicek ikut terhitung).</span>`);
+            tips.push(`Dari <b>${k.awal}</b> palet pada data awal, <b>${k.aktual}</b> (${pct(k.aktual)}%) ditemukan secara fisik: ${k.sesuai} sesuai lokasi dan ${k.beda} berpindah lokasi.`);
+            if (k.missing > 0) {
+                const top = gList.filter(g => g.missing > 0).slice(0, 3).map(g => `${stoEsc(g.nama)} ${stoEsc(g.size)} (${g.missing})`).join(', ');
+                tips.push(`<b class="text-red-400">${k.missing}</b> palet (${pct(k.missing)}%) tidak ditemukan. Terbanyak: ${top}.`);
+            } else {
+                tips.push('Tidak ada palet yang hilang pada sesi ini.');
+            }
+            if (prev) {
+                const baruHilang = hilang.filter(h => h.streak === 1 && prevMap[String(h.it.id).toUpperCase()]).length;
+                const berturut = hilang.filter(h => h.streak >= 2).length;
+                tips.push(`Dibanding STO sebelumnya (${stoEsc(sumFmtDate(prev.tanggal))}): <b>${baruHilang}</b> palet baru hilang, <b>${berturut}</b> palet masih hilang sejak STO sebelumnya, dan <b>${kembali.length}</b> palet yang sebelumnya hilang ditemukan kembali.`);
+                const baruMaster = Object.keys(cur.map).filter(id => !prevMap[id]).length;
+                if (baruMaster > 0) tips.push(`${baruMaster} palet baru terdaftar di master sejak STO sebelumnya.`);
+            } else {
+                tips.push('Ini sesi STO pertama, jadi belum ada pembanding dengan STO sebelumnya.');
+            }
+            if (k.unreg > 0) tips.push(`<b class="text-pink-400">${k.unreg}</b> palet ditemukan secara fisik tetapi belum terdaftar di sistem. Perlu didaftarkan atau dicek asalnya.`);
+            document.getElementById('sum-insights').innerHTML = tips.map(t => `<li>${t}</li>`).join('');
+
+            sumInsight = { sesi, hilang, kembali, pindah, tidakTerdaftar, tips };
+
+            // --- Pilihan daftar detail ---
+            const typeSel = document.getElementById('sumListType');
+            const keep = typeSel.value || 'hilang';
+            typeSel.innerHTML = `
+                <option value="hilang">Palet Hilang (${hilang.length})</option>
+                <option value="kembali">Muncul Kembali (${kembali.length})</option>
+                <option value="tidak_terdaftar">Tidak Terdaftar (${tidakTerdaftar.length})</option>
+                <option value="pindah">Pindah Lokasi (${pindah.length})</option>`;
+            typeSel.value = keep;
+            renderSummaryList();
+        }
+
+        function renderSummaryList() {
+            if (!sumInsight) return;
+            const type = document.getElementById('sumListType').value;
+            const head = document.getElementById('sum-list-head');
+            const body = document.getElementById('sum-list-body');
+            let headers = [], rows = [];
+
+            if (type === 'hilang') {
+                headers = ['ID Palet', 'Nama Palet', 'Size', 'Lokasi Terakhir Tercatat', 'Terakhir Terkonfirmasi Ada', 'Kondisi'];
+                rows = sumInsight.hilang.map(h => [
+                    h.it.id, h.it.nama, h.it.size, h.it.lokasiSistem,
+                    h.seen ? `${sumFmtDate(h.seen.tanggal)} di ${h.seen.lokasi}` : 'Belum pernah terkonfirmasi',
+                    h.kondisi
+                ]);
+            } else if (type === 'kembali') {
+                headers = ['ID Palet', 'Nama Palet', 'Size', 'Sebelumnya Hilang', 'Ditemukan Kini Di', 'Lokasi di Data Awal'];
+                rows = sumInsight.kembali.map(x => [x.it.id, x.it.nama, x.it.size, `${x.lama} STO`, x.it.ditemukanDi, x.it.lokasiSistem]);
+            } else if (type === 'tidak_terdaftar') {
+                headers = ['ID Palet', 'Ditemukan Di', 'Checker', 'Tgl STO', 'Catatan'];
+                rows = sumInsight.tidakTerdaftar.map(x => [x.it.id, x.it.ditemukanDi, x.it.checker, sumFmtDate(x.it.tanggal), x.catatan]);
+            } else {
+                headers = ['ID Palet', 'Nama Palet', 'Size', 'Lokasi di Data Awal', 'Ditemukan Di', 'Checker'];
+                rows = sumInsight.pindah.map(i => [i.id, i.nama, i.size, i.lokasiSistem, i.ditemukanDi, i.checker]);
+            }
+
+            rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+            sumListHeaders = headers; sumListRows = rows;
+            head.innerHTML = `<tr>${headers.map(h => `<th class="px-4 py-3">${stoEsc(h)}</th>`).join('')}</tr>`;
+            body.innerHTML = rows.length
+                ? rows.map(r => `<tr class="bg-zinc-800 hover:bg-zinc-700 border-b border-zinc-700">${r.map((c, i) => `<td class="px-4 py-2 ${i === 0 ? 'font-mono font-semibold' : 'text-xs'}">${stoEsc(c)}</td>`).join('')}</tr>`).join('')
+                : `<tr><td colspan="${headers.length}" class="text-center py-4">Tidak ada data.</td></tr>`;
+        }
+
+        function exportSummarySTO(type) {
+            if (!sumInsight || !sumListRows.length) {
+                alert('Tidak ada data pada daftar ini untuk diexport.');
+                return;
+            }
+            const sesi = sumInsight.sesi;
+            const listLabel = document.getElementById('sumListType').selectedOptions[0].textContent;
+
+            if (type === 'pdf') {
+                const printArea = document.getElementById('printable-area');
+                const insightHtml = '<ul style="margin:8px 0 14px 18px; font-size:12px;">' + sumInsight.tips.map(t => `<li>${t}</li>`).join('') + '</ul>';
+                printArea.innerHTML = `<h2 style="text-align:center; margin-bottom:6px;">Summary STO Palet</h2>
+                    <p style="margin-bottom:6px;">Sesi: ${stoEsc(sesi.id)} (${stoEsc(sumFmtDate(sesi.tanggal))})</p>${insightHtml}
+                    <h3 style="margin:10px 0 6px;">${stoEsc(listLabel)}</h3>` + document.getElementById('sum-list-table').outerHTML;
+                printArea.classList.remove('hidden');
+                window.print();
+                printArea.classList.add('hidden');
+            } else {
+                const q = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+                const lines = [['Sesi'].concat(sumListHeaders).map(q).join(',')];
+                sumListRows.forEach(r => lines.push([sesi.id].concat(r).map(q).join(',')));
+                const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: 'text/csv;charset=utf-8;' });
+                const a = document.createElement('a');
+                a.download = `Summary_STO_${sesi.id}_${document.getElementById('sumListType').value}.csv`;
+                a.href = window.URL.createObjectURL(blob);
+                a.style.display = 'none';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+            }
+        }
 
         // --- 11. HISTORY PALET ---
         const HISTORY_PALET_TITLE = 'History Palet';
@@ -3461,8 +3940,14 @@
             window.exportScannerDetail = exportScannerDetail;
             window.startSTOSession = startSTOSession;
             window.endSTOSession = endSTOSession;
+            window.cancelSTOSession = cancelSTOSession;
             window.filterAndRenderSTOCompare = filterAndRenderSTOCompare;
             window.exportSTOCompare = exportSTOCompare;
+            window.renderSummarySTO = renderSummarySTO;
+            window.renderSummaryInsight = renderSummaryInsight;
+            window.renderSummaryList = renderSummaryList;
+            window.pickSummarySession = pickSummarySession;
+            window.exportSummarySTO = exportSummarySTO;
 
             window.handleLogin = handleLogin;
             window.handleLogout = handleLogout;
