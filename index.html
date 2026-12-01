@@ -210,6 +210,7 @@
         let logSTOScannerData = []; // NEW: Log Stock Opname (STO by Scanner)
         let logSTOScannerHeaders = []; // NEW: header asli (posisi kolom) untuk fallback
         let stoActiveSession = null; // NEW: sesi STO manual yang sedang AKTIF (data sistem terkunci)
+        let stoLastClosed = null;    // NEW: sesi terakhir berstatus SELESAI (bisa dibuka kembali)
         let stoSourceData = [];      // NEW: snapshot terkunci milik sesi aktif (dipakai menu STO Palet)
         let stoCmpSnapshotAll = null; // NEW: cache snapshot untuk laporan compare
         let criticalStockAlerts = []; 
@@ -287,8 +288,8 @@
 
         function navigate(page) {
             // Pengaman akses (juga berlaku saat halaman dipulihkan dari localStorage setelah refresh)
-            if (page === 'stoPalet' && !isAdministrator()) {
-                alert('Menu STO Palet hanya dapat diakses oleh Administrator.');
+            if ((page === 'stoPalet' || page === 'disposalPalet') && !isAdministrator()) {
+                alert(`Menu ${page === 'stoPalet' ? 'STO Palet' : 'Disposal Palet'} hanya dapat diakses oleh Administrator.`);
                 page = 'dashboard';
             }
             localStorage.setItem('currentPage', page);
@@ -367,6 +368,10 @@
                 case 'summarySTO':
                     container.innerHTML = createSummarySTOView();
                     initSummarySTO();
+                    break;
+                case 'disposalPalet':
+                    container.innerHTML = createDisposalView();
+                    initDisposalPalet();
                     break;
                 case 'dashboard':
                 default:
@@ -464,6 +469,14 @@
                         </div>
                         ` : ''}
 
+                        ${isAdministrator() ? `
+                        <!-- Disposal Palet: Gray Outline (Administrator) -->
+                        <div onclick="navigate('disposalPalet')" class="menu-card rounded-xl p-8 shadow-xl border-l-4 border-gray-500">
+                            <svg class="icon w-16 h-16 mb-4 mx-auto text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+                            <div class="text-center"><h2 class="text-xl font-bold uppercase mb-1 text-gray-100">Disposal Palet</h2><p class="text-sm text-gray-400">Palet Dimusnahkan</p></div>
+                        </div>
+                        ` : ''}
+
                         <!-- Form & Report STO: Indigo Outline -->
                         <div onclick="navigate('formReportSTO')" class="menu-card rounded-xl p-8 shadow-xl border-l-4 border-indigo-500">
                             <svg class="icon w-16 h-16 mb-4 mx-auto text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
@@ -489,7 +502,7 @@
                         </div>
                     </div>
                     <footer class="mt-12 text-center text-xs text-grey-600">
-                        Aplikasi Kontrol Palet HANWA ( v4.9 ) - Elaborated by SOPARI-HSSI0293
+                        Aplikasi Kontrol Palet HANWA ( v5.1 ) - © Sopari 2026
                     </footer>
                 </div>
             `;
@@ -520,6 +533,7 @@
         const SESI_STO_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=Sesi STO&range=A:Z&headers=1`; // NEW
         const SNAPSHOT_STO_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=Snapshot STO&range=A:Z&headers=1`; // NEW
         const DETAIL_STO_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=Detail STO Manual&range=A:Z&headers=1`; // NEW
+        const DISPOSAL_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=Disposal Palet&range=A:Z&headers=1`; // NEW
         
         const USERCONTROL_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=${USERCONTROL_SHEET_NAME}&range=A:C`;
         const AMBANG_BATAS_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&sheet=${AMBANG_BATAS_SHEET_NAME}&range=A:C`;
@@ -854,6 +868,8 @@
             if (s === 'KOSONG' && l === 'AREA PALET') return 'color-green'; 
             if (s === 'TERISI' && (l === 'AREA PRODUCT' || l === 'GUDANG')) return 'color-orange'; 
             if (s === 'TERISI' && l === 'CUSTOMER') return 'color-red'; 
+            if (s === 'DISPOSAL') return 'text-gray-500'; 
+            if (s === 'HILANG') return 'text-pink-400'; 
             return 'text-gray-200'; 
         }
         
@@ -1213,7 +1229,7 @@
                 namaPaletEl.innerHTML = '<option value="" disabled selected>Memuat data...</option>';
                 namaPaletEl.disabled = true;
                 if (!isMasterDataFetched) await fetchMasterData();
-                const data = masterPalletData;
+                const data = masterPalletData.filter(item => !isDisposed(item)); // palet yang sudah dimusnahkan tidak ditampilkan
                 
                 if (data.length === 0) {
                     if(statusMessageEl) statusMessageEl.textContent = "Data Master Palet kosong.";
@@ -1239,7 +1255,7 @@
             selectedPalletIds = []; updateSelectedDisplay(); renderPalletIdCards(); 
 
             if (!namaPalet) return;
-            const filteredBySize = masterPalletData.filter(item => String(item['NAMA PALET']).trim() === namaPalet);
+            const filteredBySize = masterPalletData.filter(item => !isDisposed(item) && String(item['NAMA PALET']).trim() === namaPalet);
             const uniqueSizes = [...new Set(filteredBySize.map(item => String(item['SIZE']).trim()).filter(size => size))];
             const options = uniqueSizes.map(size => ({ value: size, label: size }));
             
@@ -1269,7 +1285,7 @@
             }
 
             const filteredData = masterPalletData.filter(item => 
-                String(item['NAMA PALET']).trim() === namaPalet && String(item['SIZE']).trim() === sizePalet
+                !isDisposed(item) && String(item['NAMA PALET']).trim() === namaPalet && String(item['SIZE']).trim() === sizePalet
             );
             
             if (filteredData.length === 0) {
@@ -1470,7 +1486,8 @@
                 status: String(stoField(r, h, 'STATUS', 4)).trim().toUpperCase(),
                 total: stoField(r, h, 'TOTAL PALET', 5),
                 hilang: stoField(r, h, 'DITANDAI HILANG', 7),
-                dilewati: stoField(r, h, 'DILEWATI', 8)
+                dilewati: stoField(r, h, 'DILEWATI', 8),
+                dikembalikan: stoField(r, h, 'DIKEMBALIKAN', 9)
             })).filter(s => s.id.startsWith('STO-')).reverse(); // terbaru di atas
         }
 
@@ -1530,9 +1547,12 @@
                 el.innerHTML = `
                     <div class="text-sm">
                         <div class="font-bold text-amber-400">Belum ada sesi STO aktif</div>
-                        <div class="text-gray-400 text-xs mt-1">${errorMsg ? stoEsc(errorMsg) : 'Klik "Mulai STO Palet" pada hari STO untuk mengunci data sistem sebagai pembanding.'}</div>
+                        <div class="text-gray-400 text-xs mt-1">${errorMsg ? stoEsc(errorMsg) : (stoLastClosed ? `Sesi terakhir ${stoEsc(stoLastClosed.id)} sudah selesai. Ada data yang lupa diinput? Gunakan "Buka Kembali Sesi Terakhir".` : 'Klik "Mulai STO Palet" pada hari STO untuk mengunci data sistem sebagai pembanding.')}</div>
                     </div>
-                    ${btn('Mulai STO Palet', 'bg-green-600 hover:bg-green-700')}`;
+                    <div class="flex gap-2">
+                        ${stoLastClosed ? `<button type="button" id="sto-reopen-btn" onclick="reopenSTOSession()" class="bg-zinc-600 hover:bg-zinc-500 text-white px-4 py-2 rounded-lg text-sm font-bold whitespace-nowrap">Buka Kembali Sesi Terakhir</button>` : ''}
+                        ${btn('Mulai STO Palet', 'bg-green-600 hover:bg-green-700')}
+                    </div>`;
             }
         }
 
@@ -1540,11 +1560,14 @@
         async function loadSTOSession() {
             renderSTOSessionBanner('loading');
             stoActiveSession = null;
+            stoLastClosed = null;
             stoSourceData = [];
             let errorMsg = '';
             try {
                 const sessions = await fetchSTOSessions();
                 stoActiveSession = sessions.find(s => s.status === 'AKTIF') || null;
+                const lastReal = sessions.find(s => s.status !== 'DIBATALKAN');
+                if (!stoActiveSession && lastReal && lastReal.status === 'SELESAI') stoLastClosed = lastReal;
                 if (stoActiveSession) {
                     const all = await fetchSTOSnapshotAll();
                     stoSourceData = all.filter(r => r.sesi === stoActiveSession.id).map(r => ({
@@ -1556,6 +1579,51 @@
                 errorMsg = 'Sesi STO belum ada atau gagal dimuat. Jika baru pertama kali, klik "Mulai STO Palet".';
             }
             renderSTOSessionBanner('done', errorMsg);
+        }
+
+        // Buka kembali sesi terakhir (jika ada data yang lupa diinput). Jangan ubah status di sheet secara manual.
+        async function reopenSTOSession() {
+            if (!stoLastClosed) return;
+            const sesi = stoLastClosed;
+            const ok = confirm(`Buka kembali sesi ${sesi.id}?\n\nSetelah dibuka, Anda bisa melengkapi data yang lupa diinput. Saat sesi diakhiri lagi, palet yang ternyata ditemukan akan otomatis dikembalikan dari status Hilang, dan palet yang masih tidak ditemukan tetap Hilang.`);
+            if (!ok) return;
+
+            const btn = document.getElementById('sto-reopen-btn');
+            const msgBox = document.getElementById('sto-message-box');
+            if (btn) { btn.disabled = true; btn.textContent = 'Membuka...'; }
+            const show = (good, text) => {
+                if (!msgBox) return;
+                msgBox.textContent = text;
+                msgBox.classList.remove('hidden', good ? 'bg-red-800' : 'bg-green-800');
+                msgBox.classList.add(good ? 'bg-green-800' : 'bg-red-800', 'text-white');
+            };
+            try {
+                await fetch(MOCK_API_DEPLOY_URL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ reopenSTO: { sesiId: sesi.id } })
+                });
+                let reopened = false;
+                for (let i = 0; i < 10 && !reopened; i++) {
+                    await new Promise(r => setTimeout(r, 2000));
+                    try {
+                        const sessions = await fetchSTOSessions();
+                        reopened = sessions.some(x => x.id === sesi.id && x.status === 'AKTIF');
+                    } catch (e) { /* coba lagi */ }
+                }
+                if (reopened) {
+                    await fetchMasterDataForSTO();
+                    show(true, `✅ Sesi ${sesi.id} dibuka kembali. Silakan lengkapi data yang lupa diinput, lalu akhiri sesi lagi.`);
+                } else {
+                    show(false, '⚠️ Sesi belum terbuka di sheet. Pastikan Apps Script sudah di-deploy ulang, lalu coba lagi.');
+                    renderSTOSessionBanner('done');
+                }
+            } catch (error) {
+                console.error(error);
+                show(false, '❌ Gagal membuka kembali sesi.');
+                renderSTOSessionBanner('done');
+            }
         }
 
         // Kirim perintah tutup sesi lalu tunggu sampai status berubah di sheet (respon no-cors tidak bisa dibaca)
@@ -1594,7 +1662,7 @@
                     await fetchMasterDataForSTO();
                     isMasterDataFetched = false; isStockDataFetched = false;
                     if (cancel) show(true, `✅ Sesi ${sesi.id} dibatalkan. Data master tidak diubah.`);
-                    else show(true, `✅ Sesi ${sesi.id} diakhiri. ${closed.hilang || 0} palet ditandai Hilang di MASTER PALET` + (parseInt(closed.dilewati, 10) > 0 ? `, ${closed.dilewati} dilewati karena datanya berubah sejak STO dimulai.` : '.'));
+                    else show(true, `✅ Sesi ${sesi.id} diakhiri. ${closed.hilang || 0} palet ditandai Hilang` + (parseInt(closed.dikembalikan, 10) > 0 ? `, ${closed.dikembalikan} palet ditemukan dikembalikan dari status Hilang` : '') + (parseInt(closed.dilewati, 10) > 0 ? `, ${closed.dilewati} dilewati karena datanya berubah sejak STO dimulai.` : '.'));
                 } else {
                     show(false, '⚠️ Sesi belum tertutup di sheet. Pastikan Apps Script sudah di-deploy ulang. Jika masih gagal, cek menu Executions di Apps Script.');
                     renderSTOSessionBanner('done');
@@ -1621,18 +1689,26 @@
                 const r = rank[d.hasil] || 0;
                 if (r > (best[id] || 0)) best[id] = r;
             });
-            let baru = 0, sudah = 0, tidakDitemukan = 0, belum = 0;
+            let baru = 0, sudah = 0, tidakDitemukan = 0, belum = 0, kembali = 0;
             const belumByLokasi = {};
+            // Palet yang sudah dicek ditemukan tetapi di master masih Hilang (mis. sesi pernah ditutup lalu dibuka lagi)
+            let hilangNow = new Set();
+            try {
+                isMasterDataFetched = false; await fetchMasterData();
+                hilangNow = new Set(masterPalletData.filter(m => String(m['STATUS'] || '').trim().toUpperCase() === 'HILANG').map(m => String(m['ID PALET'] || '').trim().toUpperCase()));
+                kembali = Object.keys(best).filter(id => best[id] >= 2 && hilangNow.has(id)).length;
+            } catch (e) { console.warn('Gagal memeriksa status master:', e); }
             stoSourceData.forEach(r => {
                 const id = String(r['ID PALET']).trim().toUpperCase();
                 if ((best[id] || 0) >= 2) return;
-                if (String(r['STATUS']).trim().toUpperCase() === 'HILANG') { sudah++; return; }
+                if (hilangNow.has(id) || String(r['STATUS']).trim().toUpperCase() === 'HILANG') { sudah++; return; }
                 baru++;
                 if (checked.has(id)) tidakDitemukan++;
                 else { belum++; const l = String(r['LOKASI'] || '-').trim(); belumByLokasi[l] = (belumByLokasi[l] || 0) + 1; }
             });
 
             let msg = `Akhiri sesi ${sesi.id}?\n\nPalet yang akan ditandai HILANG di MASTER PALET: ${baru}\n  - Tidak ditemukan saat dicek: ${tidakDitemukan}\n  - Belum dicek sama sekali: ${belum}`;
+            if (kembali > 0) msg += `\n\nDikembalikan dari status Hilang (sudah dicek ditemukan): ${kembali}`;
             if (sudah > 0) msg += `\n(${sudah} palet sudah berstatus Hilang sebelumnya, tidak diproses lagi)`;
             msg += `\n\nPalet berstatus Hilang tidak lagi dihitung sebagai stok. Setelah diakhiri, input STO terkunci sampai sesi baru dimulai.`;
             if (!confirm(msg)) return;
@@ -2441,43 +2517,48 @@
                         </div>
                     </div>
                     
-                    <table class="w-full border-collapse border border-black text-[11px]" style="table-layout: fixed;">
+                    <table style="width:100%; border-collapse:collapse; table-layout:fixed; font-size:11px; border:1px solid #000;">
+                        <colgroup>
+                            <col style="width:3%"><col style="width:9%"><col style="width:6%">
+                            ${Array(25).fill('<col style="width:3.08%">').join('')}
+                            <col style="width:5%">
+                        </colgroup>
                         <thead>
-                            <tr style="background-color: green; color: white; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
-                                <th class="border border-black p-1 w-[5%] text-center">No</th>
-                                <th class="border border-black p-1 w-[10%] text-center">SIZE</th>
-                                <th class="border border-black p-1 w-[7%] text-center">Note</th>
-                                <th class="border border-black p-1 text-center">NO / ID PALET</th>
+                            <tr style="background-color:#34a853; color:#fff; -webkit-print-color-adjust:exact; print-color-adjust:exact;">
+                                <th rowspan="2" style="border:1px solid #000; padding:4px; text-align:center;">No</th>
+                                <th rowspan="2" style="border:1px solid #000; padding:4px; text-align:center;">SIZE</th>
+                                <th rowspan="2" style="border:1px solid #000; padding:4px; text-align:center;">Note</th>
+                                <th colspan="25" style="border:1px solid #000; padding:4px; text-align:center;">NO / ID PALET</th>
+                                <th rowspan="2" style="border:1px solid #000; padding:4px; text-align:center;">TOTAL</th>
+                            </tr>
+                            <tr style="background-color:#34a853; color:#fff; -webkit-print-color-adjust:exact; print-color-adjust:exact;">
+                                ${Array.from({ length: 25 }, (_, i) => `<th style="border:1px solid #000; padding:2px 0; text-align:center; font-size:10px;">${i + 1}</th>`).join('')}
                             </tr>
                         </thead>
                         <tbody>
             `;
-            
-            sizes.forEach((size, index) => {
-                const gridHtml = `<div class="grid grid-cols-[repeat(25,minmax(0,1fr))] h-full w-full">${Array(25).fill('').map(() => `<div class="border-r border-gray-300 h-6"></div>`).join('')}</div>`;
 
-                html += `
+            // Dua baris tulis per Note (garis titik-titik di tengah), sesuai format form manual
+            const idCells = (first) => Array(25).fill('').map(() =>
+                `<td style="border-left:1px dotted #000; border-right:1px dotted #000; ${first ? 'border-top:1px solid #000; border-bottom:1px dotted #000;' : 'border-top:1px dotted #000; border-bottom:1px solid #000;'} height:22px; background:#fff;">&nbsp;</td>`).join('');
+            const cellBase = 'border:1px solid #000; padding:2px; text-align:center; vertical-align:middle; background:#fff; color:#000;';
+
+            sizes.forEach((size, index) => {
+                const noteRows = (label, rowspanCells) => `
                     <tr>
-                        <td rowspan="4" class="border border-black p-1 text-center font-bold bg-white text-black">${index + 1}</td>
-                        <td rowspan="4" class="border border-black p-1 text-center font-bold bg-white text-black">${size}</td>
-                        <td class="border border-black p-1 text-center bg-white text-black">KOSONG</td>
-                        <td class="border border-black p-0 bg-white text-black">${gridHtml}</td>
+                        ${rowspanCells}
+                        <td rowspan="2" style="${cellBase}">${label}</td>
+                        ${idCells(true)}
+                        <td rowspan="2" style="${cellBase}">&nbsp;</td>
                     </tr>
-                    <tr>
-                        <td class="border border-black p-1 text-center bg-white text-black">KOSONG</td>
-                        <td class="border border-black p-0 bg-white text-black">${gridHtml}</td>
-                    </tr>
-                    <tr>
-                        <td class="border border-black p-1 text-center bg-white text-black">ISI</td>
-                        <td class="border border-black p-0 bg-white text-black">${gridHtml}</td>
-                    </tr>
-                    <tr>
-                        <td class="border border-black p-1 text-center bg-white text-black">ISI</td>
-                        <td class="border border-black p-0 bg-white text-black">${gridHtml}</td>
-                    </tr>
-                `;
+                    <tr>${idCells(false)}</tr>`;
+
+                html += noteRows('KOSONG',
+                    `<td rowspan="4" style="${cellBase} font-weight:bold;">${index + 1}</td>
+                     <td rowspan="4" style="${cellBase} font-weight:bold;">${size}</td>`);
+                html += noteRows('ISI', '');
             });
-            
+
             html += `</tbody></table></div>`;
             container.innerHTML = html;
         }
@@ -3101,6 +3182,12 @@
         window.startSTOSession = startSTOSession;
         window.endSTOSession = endSTOSession;
         window.cancelSTOSession = cancelSTOSession;
+        window.reopenSTOSession = reopenSTOSession;
+        window.checkDisposalIds = checkDisposalIds;
+        window.submitDisposal = submitDisposal;
+        window.undoDisposal = undoDisposal;
+        window.exportDisposalHistory = exportDisposalHistory;
+        window.renderDisposalHistory = renderDisposalHistory;
         window.filterAndRenderSTOCompare = filterAndRenderSTOCompare;
         window.exportSTOCompare = exportSTOCompare;
         window.renderSummarySTO = renderSummarySTO;
@@ -3528,6 +3615,321 @@
             }
         }
 
+        // ==========================================
+        // --- 10D. DISPOSAL PALET (HANYA ADMINISTRATOR) ---
+        // Palet yang benar-benar dimusnahkan. Datanya tetap ada di MASTER PALET, histori, dan Log Transaksi,
+        // tetapi berstatus "Disposal" sehingga tidak ikut snapshot STO, hitungan stok, maupun form transaksi.
+        // ==========================================
+        const DISPOSAL_PALET_TITLE = 'Disposal Palet';
+        let disposalPreview = [];   // hasil pemeriksaan ID (valid & tidak valid)
+        let disposalHistory = [];   // riwayat dari sheet "Disposal Palet"
+
+        // Palet yang sudah dimusnahkan (dipakai untuk menyaring daftar di form transaksi, grafik kondisi, dll)
+        function isDisposed(item) {
+            return String(item['STATUS'] || '').trim().toUpperCase() === 'DISPOSAL';
+        }
+
+        async function fetchDisposals() {
+            const parsed = await fetchSheetData(DISPOSAL_URL + '&_=' + Date.now());
+            const h = parsed.headers;
+            return parsed.data.map(r => ({
+                tanggal: String(stoField(r, h, 'TANGGAL DISPOSAL', 0)).trim(),
+                id: String(stoField(r, h, 'ID PALET', 1)).trim(),
+                nama: String(stoField(r, h, 'NAMA PALET', 2)).trim(),
+                size: String(stoField(r, h, 'SIZE', 3)).trim(),
+                statusSebelum: String(stoField(r, h, 'STATUS SEBELUM', 4)).trim(),
+                lokasiSebelum: String(stoField(r, h, 'LOKASI SEBELUM', 5)).trim(),
+                alasan: String(stoField(r, h, 'ALASAN', 6)).trim(),
+                noDokumen: String(stoField(r, h, 'NO. DOKUMEN', 7)).trim(),
+                catatan: String(stoField(r, h, 'CATATAN', 8)).trim(),
+                petugas: String(stoField(r, h, 'PETUGAS', 9)).trim(),
+                status: String(stoField(r, h, 'STATUS', 11)).trim().toUpperCase()
+            })).filter(r => r.id).reverse(); // terbaru di atas
+        }
+
+        function createDisposalView() {
+            const today = new Date().toISOString().slice(0, 10);
+            return `
+                <div id="disposal-view" class="app-view p-6 max-w-6xl mx-auto">
+                    ${createHeader(DISPOSAL_PALET_TITLE, 'dashboard')}
+
+                    <div class="bg-zinc-800 p-6 rounded-xl shadow-lg mb-8">
+                        <h2 class="text-xl font-bold text-red-400 mb-1 border-b border-zinc-700 pb-2">1. Disposal Palet</h2>
+                        <p class="text-xs text-gray-400 mb-4">Gunakan hanya untuk palet yang <b>benar-benar sudah dimusnahkan</b>. Palet akan berstatus Disposal: tidak lagi ikut STO, tidak dihitung sebagai stok, dan tidak muncul di form transaksi. Data di MASTER PALET dan histori tetap tersimpan.</p>
+                        <div id="disposal-message" class="hidden p-3 rounded-lg text-sm mb-4 font-medium" role="alert"></div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+                            <div>
+                                <label class="block text-xs text-gray-400 mb-1">Tanggal Disposal <span class="text-red-400">*</span></label>
+                                <input type="date" id="disposalTanggal" value="${today}" class="w-full bg-zinc-900 border border-zinc-600 rounded px-3 py-2 text-sm text-white">
+                            </div>
+                            <div>
+                                <label class="block text-xs text-gray-400 mb-1">Alasan <span class="text-red-400">*</span></label>
+                                <select id="disposalAlasan" class="w-full bg-zinc-900 border border-zinc-600 rounded px-3 py-2 text-sm text-white">
+                                    <option value="">Pilih alasan</option>
+                                    <option value="Rusak Berat">Rusak Berat</option>
+                                    <option value="Tidak Layak Pakai">Tidak Layak Pakai</option>
+                                    <option value="Penghapusan Aset">Penghapusan Aset</option>
+                                    <option value="Lainnya">Lainnya</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs text-gray-400 mb-1">No. Dokumen / Berita Acara</label>
+                                <input type="text" id="disposalNoDok" placeholder="Opsional" class="w-full bg-zinc-900 border border-zinc-600 rounded px-3 py-2 text-sm text-white">
+                            </div>
+                        </div>
+                        <div class="mb-4">
+                            <label class="block text-xs text-gray-400 mb-1">Catatan</label>
+                            <input type="text" id="disposalCatatan" placeholder="Opsional" class="w-full bg-zinc-900 border border-zinc-600 rounded px-3 py-2 text-sm text-white">
+                        </div>
+                        <div class="mb-3">
+                            <label class="block text-xs text-gray-400 mb-1">ID Palet yang dimusnahkan <span class="text-red-400">*</span></label>
+                            <textarea id="disposalIds" rows="3" placeholder="Ketik atau tempel ID Palet, pisahkan dengan koma, spasi, atau enter" class="w-full bg-zinc-900 border border-zinc-600 rounded px-3 py-2 text-sm font-mono text-white"></textarea>
+                        </div>
+                        <button type="button" onclick="checkDisposalIds()" class="bg-zinc-600 hover:bg-zinc-500 text-white px-4 py-2 rounded text-sm font-bold">Periksa ID</button>
+
+                        <div id="disposal-preview-wrap" class="hidden mt-5">
+                            <div id="disposal-preview-summary" class="text-sm mb-2"></div>
+                            <div class="overflow-x-auto">
+                                <table class="min-w-full text-sm text-left text-gray-300">
+                                    <thead class="bg-zinc-900 text-xs uppercase text-gray-400">
+                                        <tr>
+                                            <th class="px-4 py-3">ID Palet</th>
+                                            <th class="px-4 py-3">Nama Palet</th>
+                                            <th class="px-4 py-3">Size</th>
+                                            <th class="px-4 py-3">Status</th>
+                                            <th class="px-4 py-3">Lokasi</th>
+                                            <th class="px-4 py-3">Pemeriksaan</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="disposal-preview-body" class="divide-y divide-zinc-700"></tbody>
+                                </table>
+                            </div>
+                            <button type="button" id="disposal-submit-btn" onclick="submitDisposal()" class="mt-4 bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white px-6 py-2.5 rounded-lg text-sm font-bold">Disposal Palet</button>
+                        </div>
+                    </div>
+
+                    <div class="bg-zinc-800 p-6 rounded-xl shadow-lg mb-8">
+                        <div class="flex justify-between items-center mb-4 border-b border-zinc-700 pb-2">
+                            <h2 class="text-xl font-bold text-green-400">2. Riwayat Disposal</h2>
+                            <button onclick="exportDisposalHistory()" class="bg-green-700 hover:bg-green-800 text-white px-3 py-1.5 rounded text-sm">Excel</button>
+                        </div>
+                        <input type="text" id="disposalSearch" oninput="renderDisposalHistory()" placeholder="Cari ID palet, nama, alasan..." class="w-full md:w-1/3 mb-4 bg-zinc-900 border border-zinc-600 rounded px-3 py-2 text-sm text-white">
+                        <div class="overflow-x-auto">
+                            <table class="min-w-full text-sm text-left text-gray-300">
+                                <thead class="bg-zinc-900 text-xs uppercase text-gray-400">
+                                    <tr>
+                                        <th class="px-4 py-3">Tanggal</th>
+                                        <th class="px-4 py-3">ID Palet</th>
+                                        <th class="px-4 py-3">Nama Palet</th>
+                                        <th class="px-4 py-3">Size</th>
+                                        <th class="px-4 py-3">Kondisi Sebelum</th>
+                                        <th class="px-4 py-3">Alasan</th>
+                                        <th class="px-4 py-3">No. Dokumen</th>
+                                        <th class="px-4 py-3">Petugas</th>
+                                        <th class="px-4 py-3">Status</th>
+                                        <th class="px-4 py-3"></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="disposal-history-body" class="divide-y divide-zinc-700">
+                                    <tr><td colspan="10" class="text-center py-4">Memuat data...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function disposalMsg(ok, text) {
+            const el = document.getElementById('disposal-message');
+            if (!el) return;
+            el.textContent = text;
+            el.classList.remove('hidden', 'bg-green-800', 'bg-red-800');
+            el.classList.add(ok ? 'bg-green-800' : 'bg-red-800', 'text-white');
+        }
+
+        async function initDisposalPalet() {
+            const statusEl = document.getElementById(getStatusMessageId(DISPOSAL_PALET_TITLE));
+            if (statusEl) statusEl.textContent = 'Memuat data...';
+            await fetchMasterData();
+            await loadDisposalHistory();
+            if (statusEl) statusEl.textContent = 'Siap';
+        }
+
+        async function loadDisposalHistory() {
+            try { disposalHistory = await fetchDisposals(); } catch (e) { console.warn('Riwayat disposal belum ada:', e); disposalHistory = []; }
+            renderDisposalHistory();
+        }
+
+        function renderDisposalHistory() {
+            const body = document.getElementById('disposal-history-body');
+            if (!body) return;
+            const q = (document.getElementById('disposalSearch').value || '').trim().toLowerCase();
+            const rows = disposalHistory.filter(r => !q || [r.id, r.nama, r.size, r.alasan, r.noDokumen, r.petugas].join(' ').toLowerCase().includes(q));
+            if (!rows.length) {
+                body.innerHTML = '<tr><td colspan="10" class="text-center py-4">Belum ada data disposal.</td></tr>';
+                return;
+            }
+            body.innerHTML = rows.slice(0, 200).map(r => `
+                <tr class="bg-zinc-800 hover:bg-zinc-700 border-b border-zinc-700">
+                    <td class="px-4 py-2 text-xs">${stoEsc(sumFmtDate(r.tanggal))}</td>
+                    <td class="px-4 py-2 font-mono font-semibold">${stoEsc(r.id)}</td>
+                    <td class="px-4 py-2">${stoEsc(r.nama)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(r.size)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(r.statusSebelum)} / ${stoEsc(r.lokasiSebelum)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(r.alasan)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(r.noDokumen || '-')}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(r.petugas)}</td>
+                    <td class="px-4 py-2 text-xs font-bold ${r.status === 'AKTIF' ? 'text-red-400' : 'text-gray-500'}">${r.status === 'AKTIF' ? 'DIMUSNAHKAN' : stoEsc(r.status)}</td>
+                    <td class="px-4 py-2">${r.status === 'AKTIF' ? `<button onclick="undoDisposal('${stoEsc(r.id)}')" class="text-xs bg-zinc-600 hover:bg-zinc-500 text-white px-2 py-1 rounded">Batalkan</button>` : ''}</td>
+                </tr>`).join('');
+        }
+
+        // Periksa ID terhadap MASTER PALET sebelum disposal
+        function checkDisposalIds() {
+            const raw = document.getElementById('disposalIds').value;
+            const ids = [...new Set(raw.split(/[\s,;]+/).map(s => s.trim().toUpperCase()).filter(Boolean))];
+            const wrap = document.getElementById('disposal-preview-wrap');
+            if (!ids.length) { disposalMsg(false, 'Masukkan minimal satu ID Palet.'); wrap.classList.add('hidden'); return; }
+
+            const byId = {};
+            masterPalletData.forEach(m => { byId[String(m['ID PALET'] || '').trim().toUpperCase()] = m; });
+
+            disposalPreview = ids.map(id => {
+                const m = byId[id];
+                if (!m) return { id, valid: false, note: 'Tidak ada di MASTER PALET', nama: '-', size: '-', status: '-', lokasi: '-' };
+                const status = String(m['STATUS'] || '').trim(), lokasi = String(m['LOKASI'] || '').trim();
+                if (status.toUpperCase() === 'DISPOSAL') return { id, valid: false, note: 'Sudah didisposal', nama: m['NAMA PALET'], size: m['SIZE'], status, lokasi };
+                const field = ['CUSTOMER', 'AREA PRODUCT'].includes(lokasi.toUpperCase());
+                return { id, valid: true, note: field ? `Siap. Perhatian: tercatat masih di ${lokasi}` : 'Siap didisposal', warn: field, nama: m['NAMA PALET'], size: m['SIZE'], status, lokasi };
+            });
+
+            const valid = disposalPreview.filter(p => p.valid).length;
+            document.getElementById('disposal-preview-summary').innerHTML =
+                `<b class="text-green-400">${valid}</b> palet siap didisposal, <b class="text-gray-400">${disposalPreview.length - valid}</b> dilewati.`;
+            document.getElementById('disposal-preview-body').innerHTML = disposalPreview.map(p => `
+                <tr class="bg-zinc-800 border-b border-zinc-700">
+                    <td class="px-4 py-2 font-mono font-semibold">${stoEsc(p.id)}</td>
+                    <td class="px-4 py-2">${stoEsc(p.nama)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(p.size)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(p.status)}</td>
+                    <td class="px-4 py-2 text-xs">${stoEsc(p.lokasi)}</td>
+                    <td class="px-4 py-2 text-xs font-bold ${!p.valid ? 'text-gray-500' : p.warn ? 'text-orange-400' : 'text-green-400'}">${stoEsc(p.note)}</td>
+                </tr>`).join('');
+            document.getElementById('disposal-submit-btn').disabled = valid === 0;
+            wrap.classList.remove('hidden');
+            disposalMsg(true, 'Periksa daftar di bawah, lalu klik "Disposal Palet" untuk melanjutkan.');
+        }
+
+        // Tunggu sampai perubahan terbaca di sheet (respon no-cors tidak bisa dibaca)
+        async function postDisposalAction(body, isDone) {
+            await fetch(MOCK_API_DEPLOY_URL, {
+                method: 'POST',
+                mode: 'no-cors',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            for (let i = 0; i < 10; i++) {
+                await new Promise(r => setTimeout(r, 2000));
+                try {
+                    const rows = await fetchDisposals();
+                    if (isDone(rows)) { disposalHistory = rows; return true; }
+                } catch (e) { /* sheet mungkin belum terbentuk, coba lagi */ }
+            }
+            return false;
+        }
+
+        async function submitDisposal() {
+            const valid = disposalPreview.filter(p => p.valid);
+            const tanggal = document.getElementById('disposalTanggal').value;
+            const alasan = document.getElementById('disposalAlasan').value;
+            if (!valid.length) return;
+            if (!tanggal) { disposalMsg(false, 'Tanggal disposal wajib diisi.'); return; }
+            if (!alasan) { disposalMsg(false, 'Alasan disposal wajib dipilih.'); return; }
+
+            // Tidak boleh saat sesi STO aktif (snapshot sudah terkunci)
+            try {
+                const sessions = await fetchSTOSessions();
+                const aktif = sessions.find(x => x.status === 'AKTIF');
+                if (aktif) { disposalMsg(false, `Sesi STO ${aktif.id} masih aktif. Akhiri atau batalkan sesi STO terlebih dahulu.`); return; }
+            } catch (e) { /* belum ada sheet sesi, aman dilanjutkan */ }
+
+            const warn = valid.filter(p => p.warn).length;
+            let msg = `Disposal ${valid.length} palet?\n\nPalet akan berstatus Disposal dan tidak lagi ikut STO maupun dihitung sebagai stok.`;
+            if (warn > 0) msg += `\n\nPERHATIAN: ${warn} palet masih tercatat di CUSTOMER / AREA PRODUCT.`;
+            if (!confirm(msg)) return;
+
+            const btn = document.getElementById('disposal-submit-btn');
+            btn.disabled = true; btn.textContent = 'Memproses...';
+            const ids = valid.map(p => p.id);
+            const idSet = new Set(ids.map(i => i.toUpperCase()));
+            try {
+                const ok = await postDisposalAction({
+                    disposePalet: {
+                        tanggal, alasan,
+                        noDokumen: document.getElementById('disposalNoDok').value.trim(),
+                        catatan: document.getElementById('disposalCatatan').value.trim(),
+                        petugas: currentUser ? currentUser.username : 'Guest',
+                        ids
+                    }
+                }, rows => ids.every(id => rows.some(r => r.id.toUpperCase() === id.toUpperCase() && r.status === 'AKTIF' && r.tanggal)));
+
+                if (ok) {
+                    disposalMsg(true, `✅ ${ids.length} palet berhasil didisposal.`);
+                    document.getElementById('disposalIds').value = '';
+                    document.getElementById('disposal-preview-wrap').classList.add('hidden');
+                    disposalPreview = [];
+                    isMasterDataFetched = false; isStockDataFetched = false;
+                    await fetchMasterData();
+                    renderDisposalHistory();
+                } else {
+                    disposalMsg(false, '⚠️ Disposal belum terbaca di sheet. Pastikan Apps Script sudah di-deploy ulang dan tidak ada sesi STO aktif, lalu cek sheet "Disposal Palet".');
+                }
+            } catch (e) {
+                console.error(e);
+                disposalMsg(false, '❌ Gagal memproses disposal.');
+            }
+            btn.textContent = 'Disposal Palet';
+            btn.disabled = disposalPreview.filter(p => p.valid).length === 0;
+        }
+
+        async function undoDisposal(id) {
+            if (!confirm(`Batalkan disposal palet ${id}?\n\nPalet dikembalikan ke status dan lokasi sebelum disposal.`)) return;
+            try {
+                const ok = await postDisposalAction({
+                    undoDisposal: { ids: [id], petugas: currentUser ? currentUser.username : 'Guest' }
+                }, rows => !rows.some(r => r.id.toUpperCase() === id.toUpperCase() && r.status === 'AKTIF'));
+                if (ok) {
+                    disposalMsg(true, `✅ Disposal ${id} dibatalkan.`);
+                    isMasterDataFetched = false; isStockDataFetched = false;
+                    await fetchMasterData();
+                    renderDisposalHistory();
+                } else {
+                    disposalMsg(false, '⚠️ Pembatalan belum terbaca di sheet. Pastikan tidak ada sesi STO aktif, lalu coba lagi.');
+                }
+            } catch (e) {
+                console.error(e);
+                disposalMsg(false, '❌ Gagal membatalkan disposal.');
+            }
+        }
+
+        function exportDisposalHistory() {
+            if (!disposalHistory.length) { alert('Belum ada data disposal.'); return; }
+            const head = ['Tanggal', 'ID Palet', 'Nama Palet', 'Size', 'Status Sebelum', 'Lokasi Sebelum', 'Alasan', 'No. Dokumen', 'Catatan', 'Petugas', 'Status'];
+            const q = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+            const lines = [head.map(q).join(',')];
+            disposalHistory.forEach(r => lines.push([sumFmtDate(r.tanggal), r.id, r.nama, r.size, r.statusSebelum, r.lokasiSebelum, r.alasan, r.noDokumen, r.catatan, r.petugas, r.status].map(q).join(',')));
+            const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: 'text/csv;charset=utf-8;' });
+            const a = document.createElement('a');
+            a.download = `Disposal_Palet_${new Date().toISOString().slice(0, 10)}.csv`;
+            a.href = window.URL.createObjectURL(blob);
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
         // --- 11. HISTORY PALET ---
         const HISTORY_PALET_TITLE = 'History Palet';
         
@@ -3763,6 +4165,7 @@
             
             // Loop melalui MASTER DATA, bukan History
             masterPalletData.forEach(item => {
+                if (isDisposed(item)) return; // palet dimusnahkan tidak dihitung
                 // Asumsi nama kolom adalah 'KONDISI' atau 'KETERANGAN' di Master Palet
                 // Jika tidak ada, coba fallback ke Status
                 const kondisi = String(item['KONDISI'] || item['KETERANGAN'] || '').trim();
@@ -3941,6 +4344,12 @@
             window.startSTOSession = startSTOSession;
             window.endSTOSession = endSTOSession;
             window.cancelSTOSession = cancelSTOSession;
+            window.reopenSTOSession = reopenSTOSession;
+            window.checkDisposalIds = checkDisposalIds;
+            window.submitDisposal = submitDisposal;
+            window.undoDisposal = undoDisposal;
+            window.exportDisposalHistory = exportDisposalHistory;
+            window.renderDisposalHistory = renderDisposalHistory;
             window.filterAndRenderSTOCompare = filterAndRenderSTOCompare;
             window.exportSTOCompare = exportSTOCompare;
             window.renderSummarySTO = renderSummarySTO;
